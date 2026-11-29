@@ -1,113 +1,889 @@
 <!DOCTYPE html>
-<html lang="es">
+<html lang="es" class="dark">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Sentinel & Footprint — DevSecOps Auditor & Digital Privacy Hub</title>
-  <script src="https://cdn.tailwindcss.com"></script>
-  <style>
-    @import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap');
-    body { font-family: 'Plus Jakarta Sans', sans-serif; background-color: #0b0f17; color: #e2e8f0; }
-    code, pre { font-family: 'JetBrains Mono', monospace; }
-  </style>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Jarvis Security Hub | Sentinel & Footprint</title>
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    colors: {
+                        darkBg: '#0b0f17',
+                        cardBg: '#111827',
+                        cardBorder: '#1e293b',
+                        cyanAccent: '#06b6d4',
+                        neonEmerald: '#10b981'
+                    }
+                }
+            }
+        }
+    </script>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <style>
+        body { font-family: 'Plus Jakarta Sans', sans-serif; background-color: #0b0f17; color: #f1f5f9; }
+        code, pre { font-family: 'Geist Mono', monospace; }
+        .nav-btn.active {
+            background-color: #1e293b;
+            color: #38bdf8;
+            border-left: 3px solid #38bdf8;
+        }
+        .glow-card:hover {
+            box-shadow: 0 0 25px -5px rgba(56, 189, 248, 0.15);
+            border-color: #38bdf8;
+        }
+        details summary::-webkit-details-marker { display: none; }
+        ::-webkit-scrollbar { width: 6px; height: 6px; }
+        ::-webkit-scrollbar-track { background: #0b0f17; }
+        ::-webkit-scrollbar-thumb { background: #334155; border-radius: 3px; }
+    </style>
 </head>
-<body class="min-h-screen flex flex-col">
-  <header class="border-b border-slate-800 bg-slate-900/80 backdrop-blur sticky top-0 z-50 px-6 py-4">
-    <div class="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-4">
-      <div class="flex items-center gap-3">
-        <span class="text-3xl">🛡️</span>
+<body class="min-h-screen flex flex-col md:flex-row antialiased">
+
+    <!-- SIDEBAR NAVIGATION -->
+    <aside class="w-full md:w-64 bg-slate-900/90 border-r border-slate-800 flex flex-col justify-between shrink-0">
         <div>
-          <div class="flex items-center gap-2">
-            <h1 class="text-lg font-bold text-sky-400">Sentinel &amp; Footprint</h1>
-            <span class="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded bg-sky-500/10 text-sky-400 border border-sky-500/20">v0.1.0</span>
-          </div>
-          <p class="text-xs text-slate-400">Suite de Seguridad Digital — Los Manejadores</p>
+            <!-- Brand -->
+            <div class="p-5 border-b border-slate-800 flex items-center gap-3">
+                <div class="w-9 h-9 rounded-xl bg-gradient-to-tr from-sky-500 to-indigo-600 flex items-center justify-center text-lg shadow-lg shadow-sky-500/20">
+                    🛡️
+                </div>
+                <div>
+                    <h1 class="text-sm font-bold tracking-tight text-white flex items-center gap-1.5">
+                        Security Hub <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-400 border border-sky-500/30">v0.2</span>
+                    </h1>
+                    <p class="text-[11px] text-slate-400">Jarvis Suite Security</p>
+                </div>
+            </div>
+
+            <!-- Nav Links -->
+            <nav class="p-3 space-y-1 text-sm font-medium">
+                <button onclick="switchTab('tab-web')" id="btn-tab-web" class="nav-btn active w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800/60 transition">
+                    <span class="text-base">🌐</span>
+                    <span>1. Auditoría Web & Parches</span>
+                </button>
+                <button onclick="switchTab('tab-footprint')" id="btn-tab-footprint" class="nav-btn w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800/60 transition">
+                    <span class="text-base">👣</span>
+                    <span>2. Huella Digital & OSINT</span>
+                </button>
+                <button onclick="switchTab('tab-hygiene')" id="btn-tab-hygiene" class="nav-btn w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800/60 transition">
+                    <span class="text-base">🛡️</span>
+                    <span>3. Higiene & Gestión Global</span>
+                </button>
+                <button onclick="switchTab('tab-secrets')" id="btn-tab-secrets" class="nav-btn w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800/60 transition">
+                    <span class="text-base">🔑</span>
+                    <span>Scanner de Secretos Local</span>
+                </button>
+                <button onclick="switchTab('tab-learning')" id="btn-tab-learning" class="nav-btn w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800/60 transition">
+                    <span class="text-base">📚</span>
+                    <span>Knowledge Base DevSecOps</span>
+                </button>
+            </nav>
         </div>
-      </div>
-      <div class="flex items-center gap-3 text-xs">
-        <a href="./reporte_demo.html" class="px-3 py-1.5 rounded-lg font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/25 hover:bg-emerald-500/20 transition">
-          Ver Reporte Demo HTML
-        </a>
-        <a href="https://github.com/danisantanderurrutia-coder/sentinel-footprint" target="_blank" rel="noopener" class="px-3 py-1.5 rounded-lg font-semibold bg-slate-800 text-slate-200 border border-slate-700 hover:bg-slate-700 transition">
-          GitHub Repo
-        </a>
-        <a href="https://danisantanderurrutia-coder.github.io/LMNJDRS/#seguridad" target="_blank" rel="noopener" class="px-3 py-1.5 rounded-lg font-semibold bg-sky-500/10 text-sky-400 border border-sky-500/25 hover:bg-sky-500/20 transition">
-          Portal Manejadores
-        </a>
-      </div>
+
+        <!-- Footer / Suite link -->
+        <div class="p-4 border-t border-slate-800 bg-slate-950/40 text-xs text-slate-400">
+            <div class="flex items-center justify-between mb-2">
+                <span class="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">Integración</span>
+                <span class="inline-flex items-center gap-1 text-[11px] text-emerald-400">
+                    <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span> Port: 8765
+                </span>
+            </div>
+            <a href="http://localhost:4000" target="_blank" class="block w-full text-center py-1.5 px-2 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 font-medium transition">
+                ← Volver a Jarvis Hub
+            </a>
+        </div>
+    </aside>
+
+    <!-- MAIN CONTENT AREA -->
+    <main class="flex-1 flex flex-col overflow-y-auto">
+
+        <!-- TOP BAR -->
+        <header class="h-14 border-b border-slate-800 bg-slate-900/60 backdrop-blur px-6 flex items-center justify-between sticky top-0 z-40">
+            <div class="flex items-center gap-2 text-xs text-slate-400">
+                <span>Jarvis_Suite</span>
+                <span>/</span>
+                <span id="breadcrumb-current" class="text-sky-400 font-medium">Auditoría Web & Remediación</span>
+            </div>
+            <div class="flex items-center gap-4 text-xs">
+                <span class="px-2.5 py-1 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-medium flex items-center gap-1.5">
+                    <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span> Modo Pasivo & Ético
+                </span>
+            </div>
+        </header>
+
+        <div class="p-6 md:p-8 max-w-7xl mx-auto w-full space-y-8">
+
+            <!-- ==================== TAB 1: AUDITORÍA WEB & PARCHES ==================== -->
+            <section id="tab-web" class="space-y-6">
+                <!-- Header Box -->
+                <div class="bg-gradient-to-r from-slate-900 to-slate-800/80 p-6 rounded-2xl border border-slate-800 flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
+                    <div>
+                        <h2 class="text-xl font-bold text-white flex items-center gap-2">
+                            <span>🌐</span> Auditoría Web & Blindaje para Vibecoders
+                        </h2>
+                        <p class="text-sm text-slate-400 mt-1">
+                            Audita cabeceras de seguridad, certificados SSL/TLS, fugas de archivos (.env, .git), DNS (SPF/DMARC) y genera parches listos para pegar.
+                        </p>
+                    </div>
+                </div>
+
+                <!-- Input form -->
+                <div class="bg-slate-900/90 p-5 rounded-xl border border-slate-800 space-y-4">
+                    <form onsubmit="runWebAudit(event)" class="flex flex-col sm:flex-row gap-3">
+                        <div class="relative flex-1">
+                            <span class="absolute inset-y-0 left-0 pl-3.5 flex items-center text-slate-400">🔗</span>
+                            <input type="text" id="audit-url" placeholder="https://tudominio.com o midominio.dev" required
+                                class="w-full pl-10 pr-4 py-2.5 bg-slate-950 border border-slate-700/80 rounded-lg text-sm text-white placeholder-slate-400 focus:outline-none focus:border-sky-500 transition">
+                        </div>
+                        <button type="submit" id="btn-audit-submit" class="px-5 py-2.5 bg-sky-600 hover:bg-sky-500 text-white font-semibold rounded-lg text-sm transition flex items-center justify-center gap-2 shadow-lg shadow-sky-600/20">
+                            <span>⚡ Auditar Sitio</span>
+                        </button>
+                    </form>
+                    <div class="flex items-center gap-2 text-xs text-slate-400">
+                        <span>Ejemplos rápidos:</span>
+                        <button onclick="setAuditUrl('https://example.com')" class="underline hover:text-sky-400">example.com</button>
+                        <span>•</span>
+                        <button onclick="setAuditUrl('https://google.com')" class="underline hover:text-sky-400">google.com</button>
+                    </div>
+                </div>
+
+                <!-- Results Section (Initially Hidden) -->
+                <div id="web-audit-results" class="hidden space-y-6">
+
+                    <!-- Score Card & Key Highlights -->
+                    <div class="grid grid-cols-1 md:grid-cols-4 gap-4">
+                        <!-- Score Gauge -->
+                        <div class="bg-slate-900 p-5 rounded-xl border border-slate-800 flex items-center gap-4">
+                            <div class="relative w-16 h-16 flex items-center justify-center rounded-full bg-slate-950 border-4" id="score-ring">
+                                <span id="audit-score" class="text-xl font-bold font-mono">--</span>
+                            </div>
+                            <div>
+                                <span class="text-xs uppercase tracking-wider text-slate-400 font-bold">Puntuación</span>
+                                <h3 id="score-label" class="text-sm font-semibold text-white">Calculando...</h3>
+                            </div>
+                        </div>
+
+                        <!-- SSL Overview -->
+                        <div class="bg-slate-900 p-5 rounded-xl border border-slate-800">
+                            <div class="text-xs uppercase tracking-wider text-slate-400 font-bold mb-1 flex items-center gap-1.5">
+                                <span>🔒 Certificado TLS/SSL</span>
+                            </div>
+                            <div id="ssl-summary-text" class="text-sm font-medium text-slate-200">Comprobando...</div>
+                            <div id="ssl-sub-text" class="text-xs text-slate-400 mt-1">-</div>
+                        </div>
+
+                        <!-- DNS / DMARC -->
+                        <div class="bg-slate-900 p-5 rounded-xl border border-slate-800">
+                            <div class="text-xs uppercase tracking-wider text-slate-400 font-bold mb-1 flex items-center gap-1.5">
+                                <span>✉️ SPF / DMARC</span>
+                            </div>
+                            <div id="dns-summary-text" class="text-sm font-medium text-slate-200">Comprobando...</div>
+                            <div id="dns-sub-text" class="text-xs text-slate-400 mt-1">-</div>
+                        </div>
+
+                        <!-- Findings Summary -->
+                        <div class="bg-slate-900 p-5 rounded-xl border border-slate-800">
+                            <div class="text-xs uppercase tracking-wider text-slate-400 font-bold mb-1">Hallazgos</div>
+                            <div class="flex items-center gap-2 mt-2">
+                                <span id="badge-crit" class="px-2 py-0.5 rounded text-xs font-bold bg-red-500/10 text-red-400 border border-red-500/20">0 Crit</span>
+                                <span id="badge-high" class="px-2 py-0.5 rounded text-xs font-bold bg-amber-500/10 text-amber-400 border border-amber-500/20">0 Alt</span>
+                                <span id="badge-med" class="px-2 py-0.5 rounded text-xs font-bold bg-sky-500/10 text-sky-400 border border-sky-500/20">0 Med</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Remediation Diff & Actionable Fixes -->
+                    <div class="space-y-4">
+                        <div class="flex items-center justify-between">
+                            <h3 class="text-base font-bold text-white flex items-center gap-2">
+                                <span>🛠️</span> Lista de Remediación & Parches Listos
+                            </h3>
+                            <span class="text-xs text-slate-400">Haz clic en cada hallazgo para ver el snippet de corrección</span>
+                        </div>
+                        <div id="findings-container" class="space-y-3">
+                            <!-- Dynamic Findings -->
+                        </div>
+                    </div>
+
+                </div>
+            </section>
+
+
+            <!-- ==================== TAB 2: HUELLA DIGITAL & OSINT ==================== -->
+            <section id="tab-footprint" class="hidden space-y-6">
+                <!-- Header -->
+                <div class="bg-gradient-to-r from-slate-900 to-indigo-950/40 p-6 rounded-2xl border border-slate-800">
+                    <h2 class="text-xl font-bold text-white flex items-center gap-2">
+                        <span>👣</span> Reducción de Huella Digital & OSINT
+                    </h2>
+                    <p class="text-sm text-slate-400 mt-1">
+                        Descubre cuentas públicas vinculadas a tus nombres de usuario, busca subdominios y activos expuestos, y genera cartas legales de borrado de datos (GDPR / LOPD).
+                    </p>
+                </div>
+
+                <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+
+                    <!-- OSINT Username Scanner -->
+                    <div class="bg-slate-900 p-5 rounded-xl border border-slate-800 space-y-4">
+                        <div class="flex items-center gap-2">
+                            <span class="text-lg">🕵️</span>
+                            <div>
+                                <h3 class="text-sm font-bold text-white">Buscador de Cuentas Públicas (Username OSINT)</h3>
+                                <p class="text-xs text-slate-400">Verifica la existencia de un alias en GitHub, Twitter, Reddit, Docker, etc.</p>
+                            </div>
+                        </div>
+
+                        <form onsubmit="runUsernameScan(event)" class="flex gap-2">
+                            <input type="text" id="osint-username" placeholder="ej. satoshi o tu_alias" required
+                                class="flex-1 px-3 py-2 bg-slate-950 border border-slate-700/80 rounded-lg text-sm text-white focus:outline-none focus:border-sky-500">
+                            <button type="submit" id="btn-osint" class="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white font-medium text-xs rounded-lg transition">
+                                Rastrear
+                            </button>
+                        </form>
+
+                        <div id="osint-results" class="space-y-2 max-h-60 overflow-y-auto pt-2">
+                            <p class="text-xs text-slate-400">Introduce un alias para escanear presencia pública.</p>
+                        </div>
+                    </div>
+
+                    <!-- Subdomain Finder (crt.sh) -->
+                    <div class="bg-slate-900 p-5 rounded-xl border border-slate-800 space-y-4">
+                        <div class="flex items-center gap-2">
+                            <span class="text-lg">🌐</span>
+                            <div>
+                                <h3 class="text-sm font-bold text-white">Descubrimiento de Subdominios (Logs CT)</h3>
+                                <p class="text-xs text-slate-400">Consulta los registros de certificados públicos para encontrar activos ocultos.</p>
+                            </div>
+                        </div>
+
+                        <form onsubmit="runSubdomainScan(event)" class="flex gap-2">
+                            <input type="text" id="subdomain-target" placeholder="ej. midominio.com" required
+                                class="flex-1 px-3 py-2 bg-slate-950 border border-slate-700/80 rounded-lg text-sm text-white focus:outline-none focus:border-sky-500">
+                            <button type="submit" id="btn-subdomains" class="px-4 py-2 bg-sky-600 hover:bg-sky-500 text-white font-medium text-xs rounded-lg transition">
+                                Explorar
+                            </button>
+                        </form>
+
+                        <div id="subdomain-results" class="space-y-2 max-h-60 overflow-y-auto pt-2">
+                            <p class="text-xs text-slate-400">Introduce un dominio propio para enumerar subdominios.</p>
+                        </div>
+                    </div>
+
+                </div>
+
+                <!-- Account Tracker & GDPR Generator -->
+                <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+
+                    <!-- Tracker -->
+                    <div class="bg-slate-900 p-5 rounded-xl border border-slate-800 space-y-4">
+                        <div class="flex items-center justify-between">
+                            <div>
+                                <h3 class="text-sm font-bold text-white flex items-center gap-2">
+                                    <span>📋</span> Registro de Cuentas a Eliminar (Opt-Out)
+                                </h3>
+                                <p class="text-xs text-slate-400">Controla el estado de borrado de tus cuentas en servicios antiguos.</p>
+                            </div>
+                            <button onclick="toggleTrackerModal()" class="px-2.5 py-1 text-xs bg-slate-800 hover:bg-slate-700 text-sky-400 rounded border border-slate-700">
+                                + Añadir Cuenta
+                            </button>
+                        </div>
+
+                        <div id="tracker-list" class="space-y-2 max-h-72 overflow-y-auto">
+                            <p class="text-xs text-slate-400">Cargando cuentas...</p>
+                        </div>
+                    </div>
+
+                    <!-- GDPR Erasure Generator -->
+                    <div class="bg-slate-900 p-5 rounded-xl border border-slate-800 space-y-4">
+                        <div>
+                            <h3 class="text-sm font-bold text-white flex items-center gap-2">
+                                <span>⚖️</span> Generador Legal de Derecho al Olvido (GDPR / LOPD)
+                            </h3>
+                            <p class="text-xs text-slate-400">Genera una solicitud formal de supresión de datos con base legal para enviar por email.</p>
+                        </div>
+
+                        <form onsubmit="generateGdprLetter(event)" class="space-y-3">
+                            <div class="grid grid-cols-2 gap-2">
+                                <input type="text" id="gdpr-name" placeholder="Tu Nombre Completo" required class="px-3 py-1.5 bg-slate-950 border border-slate-700 rounded text-xs text-white">
+                                <input type="text" id="gdpr-id" placeholder="DNI / NIE / Pasaporte" required class="px-3 py-1.5 bg-slate-950 border border-slate-700 rounded text-xs text-white">
+                            </div>
+                            <div class="grid grid-cols-2 gap-2">
+                                <input type="email" id="gdpr-email" placeholder="Email registrado" required class="px-3 py-1.5 bg-slate-950 border border-slate-700 rounded text-xs text-white">
+                                <input type="text" id="gdpr-service" placeholder="Nombre del Servicio (ej. Uber, Adobe)" required class="px-3 py-1.5 bg-slate-950 border border-slate-700 rounded text-xs text-white">
+                            </div>
+                            <button type="submit" class="w-full py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-medium text-xs rounded-lg transition">
+                                Redactar Solicitud Formal
+                            </button>
+                        </form>
+
+                        <div id="gdpr-result-box" class="hidden space-y-2">
+                            <div class="flex justify-between items-center">
+                                <span class="text-xs font-semibold text-emerald-400">Carta Generada:</span>
+                                <button onclick="copyGdprLetter()" class="text-xs text-sky-400 hover:underline">Copiar Texto</button>
+                            </div>
+                            <textarea id="gdpr-letter-text" rows="6" readonly class="w-full p-2.5 bg-slate-950 border border-slate-700 rounded text-xs font-mono text-slate-300"></textarea>
+                        </div>
+                    </div>
+
+                </div>
+
+            </section>
+
+
+            <!-- ==================== TAB 3: HIGIENE & GESTIÓN GLOBAL ==================== -->
+            <section id="tab-hygiene" class="hidden space-y-6">
+                <!-- Header -->
+                <div class="bg-gradient-to-r from-slate-900 to-emerald-950/40 p-6 rounded-2xl border border-slate-800 flex justify-between items-center">
+                    <div>
+                        <h2 class="text-xl font-bold text-white flex items-center gap-2">
+                            <span>🛡️</span> Gestión Global & Higiene de Seguridad
+                        </h2>
+                        <p class="text-sm text-slate-400 mt-1">
+                            Checklist de buenas prácticas, auditor de contraseñas local con k-anonymity y alertas de mantenimiento.
+                        </p>
+                    </div>
+                    <div class="text-right">
+                        <div class="text-2xl font-bold font-mono text-emerald-400" id="hygiene-score-display">--%</div>
+                        <div class="text-xs text-slate-400">Nivel de Higiene</div>
+                    </div>
+                </div>
+
+                <!-- Password Auditor (k-Anonymity) -->
+                <div class="bg-slate-900 p-5 rounded-xl border border-slate-800 space-y-4">
+                    <div class="flex items-center gap-2">
+                        <span class="text-lg">🔐</span>
+                        <div>
+                            <h3 class="text-sm font-bold text-white">Comprobador Privado de Brechas de Contraseñas (k-Anonymity)</h3>
+                            <p class="text-xs text-slate-400">Sentinel sólo envía los primeros 5 caracteres del hash SHA-1 a HaveIBeenPwned. Tu contraseña jamás sale de este dispositivo.</p>
+                        </div>
+                    </div>
+
+                    <form onsubmit="checkPwnedPassword(event)" class="flex gap-2">
+                        <input type="password" id="pwned-password-input" placeholder="Introduce una contraseña para verificar si fue filtrada" required
+                            class="flex-1 px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-sm text-white focus:outline-none focus:border-sky-500">
+                        <button type="submit" class="px-5 py-2 bg-sky-600 hover:bg-sky-500 text-white font-medium text-xs rounded-lg transition">
+                            Verificar en HIBP
+                        </button>
+                    </form>
+                    <div id="pwned-status" class="hidden text-xs p-3 rounded-lg border"></div>
+                </div>
+
+                <!-- Hygiene Checklist -->
+                <div class="bg-slate-900 p-5 rounded-xl border border-slate-800 space-y-4">
+                    <div class="flex items-center justify-between">
+                        <h3 class="text-sm font-bold text-white flex items-center gap-2">
+                            <span>✅</span> Checklist de Blindaje Digital Personal & Profesional
+                        </h3>
+                        <span class="text-xs text-slate-400" id="hygiene-progress-text">0 de 7 completados</span>
+                    </div>
+
+                    <div id="hygiene-items-list" class="space-y-3">
+                        <!-- Dynamic items -->
+                    </div>
+                </div>
+            </section>
+
+
+            <!-- ==================== TAB 4: SCANNER DE SECRETOS ==================== -->
+            <section id="tab-secrets" class="hidden space-y-6">
+                <div class="bg-gradient-to-r from-slate-900 to-amber-950/40 p-6 rounded-2xl border border-slate-800">
+                    <h2 class="text-xl font-bold text-white flex items-center gap-2">
+                        <span>🔑</span> Escáner Local de Secretos Expuestos
+                    </h2>
+                    <p class="text-sm text-slate-400 mt-1">
+                        Analiza directorios locales de código para detectar claves privadas, tokens de AWS, GitHub, OpenAI o Stripe antes de subirlos a un repositorio.
+                    </p>
+                </div>
+
+                <div class="bg-slate-900 p-5 rounded-xl border border-slate-800 space-y-4">
+                    <form onsubmit="runSecretsScan(event)" class="flex gap-2">
+                        <input type="text" id="secrets-path" value="." placeholder="Ruta a escanear (ej. . o ../01_jarvis_operator)" required
+                            class="flex-1 px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-sm text-white">
+                        <button type="submit" class="px-5 py-2 bg-amber-600 hover:bg-amber-500 text-white font-semibold text-xs rounded-lg transition">
+                            Escanear Código
+                        </button>
+                    </form>
+
+                    <div id="secrets-results" class="space-y-2 pt-2">
+                        <p class="text-xs text-slate-400">Pulsa 'Escanear Código' para verificar el workspace.</p>
+                    </div>
+                </div>
+            </section>
+
+
+            <!-- ==================== TAB 5: LEARNING HUB ==================== -->
+            <section id="tab-learning" class="hidden space-y-6">
+                <div class="bg-gradient-to-r from-slate-900 to-sky-950/40 p-6 rounded-2xl border border-slate-800">
+                    <h2 class="text-xl font-bold text-white flex items-center gap-2">
+                        <span>📚</span> DevSecOps & OWASP Knowledge Base
+                    </h2>
+                    <p class="text-sm text-slate-400 mt-1">
+                        Tarjetas pedagógicas con escenarios de ataque reales y patrones de configuración segura.
+                    </p>
+                </div>
+
+                <div id="learning-cards-grid" class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <!-- Dynamic KB Cards -->
+                </div>
+            </section>
+
+        </div>
+    </main>
+
+    <!-- MODAL ADD TRACKER -->
+    <div id="modal-add-tracker" class="hidden fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+        <div class="bg-slate-900 border border-slate-800 w-full max-w-md rounded-2xl p-6 space-y-4">
+            <h3 class="text-base font-bold text-white">Añadir Cuenta a Eliminar</h3>
+            <form onsubmit="saveTrackerAccount(event)" class="space-y-3">
+                <div>
+                    <label class="block text-xs text-slate-400 mb-1">Servicio / Plataforma</label>
+                    <input type="text" id="track-platform" placeholder="ej. MySpace, Forocoches, Antiguo CRM" required class="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded text-sm text-white">
+                </div>
+                <div>
+                    <label class="block text-xs text-slate-400 mb-1">Usuario o Email asociado</label>
+                    <input type="text" id="track-user" placeholder="ej. usuario@gmail.com" required class="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded text-sm text-white">
+                </div>
+                <div>
+                    <label class="block text-xs text-slate-400 mb-1">Notas / Enlace de Baja</label>
+                    <input type="text" id="track-notes" placeholder="ej. Ticket abierto #12345" class="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded text-sm text-white">
+                </div>
+                <div class="flex justify-end gap-2 pt-2">
+                    <button type="button" onclick="toggleTrackerModal()" class="px-3 py-1.5 text-xs text-slate-400 hover:text-white">Cancelar</button>
+                    <button type="submit" class="px-4 py-1.5 text-xs bg-sky-600 hover:bg-sky-500 text-white font-medium rounded-lg">Guardar</button>
+                </div>
+            </form>
+        </div>
     </div>
-  </header>
 
-  <main class="flex-1 max-w-6xl w-full mx-auto px-6 py-12 space-y-12">
-    <section class="text-center max-w-3xl mx-auto space-y-4">
-      <span class="inline-block text-xs font-semibold uppercase tracking-widest px-3 py-1 rounded-full bg-sky-500/10 text-sky-400 border border-sky-500/20">
-        Python 3.9+ · Clean Architecture · FastAPI + Typer + Pydantic v2
-      </span>
-      <h2 class="text-3xl sm:text-4xl font-bold text-white tracking-tight">
-        Auditoría DevSecOps &amp; Centro de Desinfección de Huella Digital
-      </h2>
-      <p class="text-slate-400 text-base leading-relaxed">
-        Herramienta dual diseñada para auditar aplicaciones web y repositorios contra vulnerabilidades OWASP, y al mismo tiempo proteger la privacidad personal mediante k-Anonymity, purga de metadatos y solicitudes legales RGPD.
-      </p>
-      <div class="pt-2 flex flex-wrap justify-center gap-3">
-        <a href="./reporte_demo.html" class="px-5 py-2.5 rounded-lg font-semibold text-sm bg-sky-500 text-slate-950 hover:bg-sky-400 transition">
-          Abrir Reporte de Auditoría Demo →
-        </a>
-        <a href="https://github.com/danisantanderurrutia-coder/sentinel-footprint" target="_blank" rel="noopener" class="px-5 py-2.5 rounded-lg font-semibold text-sm bg-slate-800 text-slate-200 border border-slate-700 hover:bg-slate-700 transition">
-          Clonar e Instalar Localmente
-        </a>
-      </div>
-    </section>
+    <!-- JAVASCRIPT LOGIC -->
+    <script>
+        function switchTab(tabId) {
+            document.querySelectorAll('main section').forEach(sec => sec.classList.add('hidden'));
+            document.querySelectorAll('.nav-btn').forEach(btn => btn.classList.remove('active'));
 
-    <section class="grid md:grid-cols-2 gap-6">
-      <div class="rounded-xl border border-slate-800 bg-slate-900/60 p-6 space-y-4">
-        <div class="flex items-center gap-3">
-          <span class="text-2xl">🔍</span>
-          <h3 class="text-lg font-bold text-white">Módulo 1 · DevSecOps &amp; AppSec</h3>
-        </div>
-        <ul class="space-y-2 text-sm text-slate-300">
-          <li>• <strong>Auditoría de cabeceras HTTP:</strong> HSTS, CSP, X-Frame-Options, CORS y flags de cookies.</li>
-          <li>• <strong>Detección de rutas sensibles:</strong> comprobación de exposición de <code>.git</code>, <code>.env</code> y endpoints críticos.</li>
-          <li>• <strong>Escáner local de secretos:</strong> detección de API keys y tokens con enmascaramiento seguro.</li>
-          <li>• <strong>Dependencias y CVEs:</strong> análisis SCA con fichas pedagógicas antes/después (OWASP/RFCs).</li>
-        </ul>
-      </div>
+            const targetSection = document.getElementById(tabId);
+            if (targetSection) targetSection.classList.remove('hidden');
 
-      <div class="rounded-xl border border-slate-800 bg-slate-900/60 p-6 space-y-4">
-        <div class="flex items-center gap-3">
-          <span class="text-2xl">🧹</span>
-          <h3 class="text-lg font-bold text-white">Módulo 2 · Privacidad &amp; Huella Digital</h3>
-        </div>
-        <ul class="space-y-2 text-sm text-slate-300">
-          <li>• <strong>Comprobador HIBP (k-Anonymity):</strong> verificación de contraseñas filtradas mediante SHA-1 local.</li>
-          <li>• <strong>Extractor y purgador de metadatos:</strong> limpieza de datos EXIF en imágenes y metadatos en PDF.</li>
-          <li>• <strong>Motor legal RGPD (Art. 17):</strong> generación de cartas formales de Derecho al Olvido.</li>
-          <li>• <strong>Checklist de desinfección:</strong> seguimiento interactivo de baja de cuentas y data brokers.</li>
-        </ul>
-      </div>
-    </section>
+            const activeBtn = document.getElementById(`btn-${tabId}`);
+            if (activeBtn) activeBtn.classList.add('active');
 
-    <section class="rounded-xl border border-slate-800 bg-slate-900/60 p-6 space-y-4">
-      <h3 class="text-lg font-bold text-white">Ejecución Local (CLI &amp; Dashboard Web)</h3>
-      <p class="text-sm text-slate-400">
-        El backend interactivo (FastAPI) se ejecuta localmente para garantizar privacidad total y cero retención de datos en la nube:
-      </p>
-      <pre class="bg-slate-950 border border-slate-800 rounded-lg p-4 text-xs text-sky-300 overflow-x-auto">git clone https://github.com/danisantanderurrutia-coder/sentinel-footprint.git
-cd sentinel-footprint
-python3 -m venv .venv &amp;&amp; source .venv/bin/activate
-pip install -e .
+            const breadcrumbMap = {
+                'tab-web': '1. Auditoría Web & Parches',
+                'tab-footprint': '2. Huella Digital & OSINT',
+                'tab-hygiene': '3. Higiene & Gestión Global',
+                'tab-secrets': 'Scanner de Secretos',
+                'tab-learning': 'Knowledge Base'
+            };
+            document.getElementById('breadcrumb-current').innerText = breadcrumbMap[tabId] || 'Dashboard';
 
-# Dashboard Web local (http://127.0.0.1:8000)
-sentinel ui
+            if (tabId === 'tab-footprint') loadTracker();
+            if (tabId === 'tab-hygiene') loadHygiene();
+            if (tabId === 'tab-learning') loadKnowledgeBase();
+        }
 
-# Auditoría CLI
-sentinel web https://ejemplo.com
-sentinel secrets .</pre>
-    </section>
-  </main>
+        function setAuditUrl(url) {
+            document.getElementById('audit-url').value = url;
+        }
 
-  <footer class="border-t border-slate-800 py-6 px-6 text-center text-xs text-slate-500">
-    Sentinel &amp; Footprint · Parte de <strong>Los Manejadores Suite</strong> (`04_seguridad_digital`)
-  </footer>
+        // 1. AUDITORÍA WEB
+        async function runWebAudit(e) {
+            e.preventDefault();
+            const url = document.getElementById('audit-url').value.trim();
+            const submitBtn = document.getElementById('btn-audit-submit');
+            submitBtn.disabled = true;
+            submitBtn.innerHTML = '<span>⏳ Auditando...</span>';
+
+            try {
+                const res = await fetch('/api/audit-web', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ url })
+                });
+                const data = await res.json();
+                renderWebAuditResults(data);
+            } catch (err) {
+                alert('Error al ejecutar la auditoría: ' + err.message);
+            } finally {
+                submitBtn.disabled = false;
+                submitBtn.innerHTML = '<span>⚡ Auditar Sitio</span>';
+            }
+        }
+
+        function renderWebAuditResults(data) {
+            const resultsBox = document.getElementById('web-audit-results');
+            resultsBox.classList.remove('hidden');
+
+            // Score
+            const scoreEl = document.getElementById('audit-score');
+            const scoreLabel = document.getElementById('score-label');
+            const scoreRing = document.getElementById('score-ring');
+            const score = data.score ?? 50;
+
+            scoreEl.innerText = score;
+            if (score >= 80) {
+                scoreRing.className = "relative w-16 h-16 flex items-center justify-center rounded-full bg-slate-950 border-4 border-emerald-500 text-emerald-400";
+                scoreLabel.innerText = "Excelente / Seguro";
+            } else if (score >= 50) {
+                scoreRing.className = "relative w-16 h-16 flex items-center justify-center rounded-full bg-slate-950 border-4 border-amber-500 text-amber-400";
+                scoreLabel.innerText = "Mejoras Necesarias";
+            } else {
+                scoreRing.className = "relative w-16 h-16 flex items-center justify-center rounded-full bg-slate-950 border-4 border-red-500 text-red-400";
+                scoreLabel.innerText = "Vulnerable / Crítico";
+            }
+
+            // Badges
+            document.getElementById('badge-crit').innerText = `${data.critical_count} Crit`;
+            document.getElementById('badge-high').innerText = `${data.high_count} Alt`;
+            document.getElementById('badge-med').innerText = `${data.medium_count} Med`;
+
+            // SSL
+            const ssl = data.ssl_info || {};
+            const sslSummary = document.getElementById('ssl-summary-text');
+            const sslSub = document.getElementById('ssl-sub-text');
+            if (ssl.valid) {
+                sslSummary.innerHTML = `<span class="text-emerald-400">✓ Válido (${ssl.days_remaining} días)</span>`;
+                sslSub.innerText = `Emisor: ${ssl.issuer || 'N/A'}`;
+            } else {
+                sslSummary.innerHTML = `<span class="text-red-400">⚠ ${ssl.status || 'Inválido'}</span>`;
+                sslSub.innerText = ssl.details || 'Revisar certificados';
+            }
+
+            // DNS
+            const dns = data.dns_info || {};
+            const dnsSummary = document.getElementById('dns-summary-text');
+            const dnsSub = document.getElementById('dns-sub-text');
+            const spfOk = dns.spf_found;
+            const dmarcOk = dns.dmarc_found && dns.dmarc_policy !== 'none';
+            if (spfOk && dmarcOk) {
+                dnsSummary.innerHTML = '<span class="text-emerald-400">✓ SPF & DMARC OK</span>';
+                dnsSub.innerText = `Política: p=${dns.dmarc_policy}`;
+            } else {
+                dnsSummary.innerHTML = '<span class="text-amber-400">⚠ Configuración Parcial</span>';
+                dnsSub.innerText = `SPF: ${spfOk ? 'Sí' : 'No'} | DMARC: ${dns.dmarc_found ? dns.dmarc_policy : 'No'}`;
+            }
+
+            // Findings list with Code Remediation Snippets
+            const findingsContainer = document.getElementById('findings-container');
+            findingsContainer.innerHTML = '';
+
+            if (data.findings.length === 0) {
+                findingsContainer.innerHTML = '<div class="p-6 bg-slate-900 rounded-xl border border-slate-800 text-center text-sm text-emerald-400 font-medium">¡No se detectaron fallos de seguridad comunes en esta auditoría pasiva! 🎉</div>';
+                return;
+            }
+
+            data.findings.forEach(f => {
+                const card = f.educational_card;
+                const sevColor = f.severity === 'CRITICAL' ? 'border-red-500/40 bg-red-950/10' :
+                                 f.severity === 'HIGH' ? 'border-amber-500/40 bg-amber-950/10' :
+                                 f.severity === 'MEDIUM' ? 'border-sky-500/40 bg-sky-950/10' : 'border-slate-800 bg-slate-900/60';
+                
+                const sevBadge = f.severity === 'CRITICAL' ? 'bg-red-500/20 text-red-400 border-red-500/30' :
+                                 f.severity === 'HIGH' ? 'bg-amber-500/20 text-amber-400 border-amber-500/30' :
+                                 f.severity === 'MEDIUM' ? 'bg-sky-500/20 text-sky-400 border-sky-500/30' : 'bg-slate-800 text-slate-400 border-slate-700';
+
+                const div = document.createElement('div');
+                div.className = `p-4 rounded-xl border ${sevColor} transition space-y-3`;
+
+                let remediationHtml = '';
+                if (card && card.code_after) {
+                    remediationHtml = `
+                        <div class="mt-3 pt-3 border-t border-slate-800 text-xs space-y-2">
+                            <div class="font-semibold text-emerald-400 flex items-center justify-between">
+                                <span>🛠️ Parche / Solución Recomendada:</span>
+                                <button onclick="navigator.clipboard.writeText(\`${card.code_after.replace(/`/g, '\\`')}\`)" class="text-sky-400 hover:underline">Copiar Código</button>
+                            </div>
+                            <p class="text-slate-400 text-xs">${card.remediation || ''}</p>
+                            <pre class="p-3 bg-slate-950 rounded-lg text-slate-300 font-mono text-[11px] overflow-x-auto border border-slate-800"><code>${escapeHtml(card.code_after)}</code></pre>
+                        </div>
+                    `;
+                }
+
+                div.innerHTML = `
+                    <div class="flex items-start justify-between gap-3">
+                        <div>
+                            <div class="flex items-center gap-2">
+                                <span class="px-2 py-0.5 rounded text-[10px] font-bold uppercase border ${sevBadge}">${f.severity}</span>
+                                <h4 class="text-sm font-bold text-white">${f.name}</h4>
+                            </div>
+                            <p class="text-xs text-slate-400 mt-1">${f.details}</p>
+                            <span class="text-[11px] font-mono text-slate-400 mt-1 block">Target: ${f.target}</span>
+                        </div>
+                    </div>
+                    ${remediationHtml}
+                `;
+                findingsContainer.appendChild(div);
+            });
+        }
+
+        // 2. OSINT USERNAME
+        async function runUsernameScan(e) {
+            e.preventDefault();
+            const username = document.getElementById('osint-username').value.trim();
+            const box = document.getElementById('osint-results');
+            box.innerHTML = '<p class="text-xs text-slate-400">Escaneando plataformas públicas en paralelo...</p>';
+
+            try {
+                const res = await fetch('/api/footprint/username', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ username })
+                });
+                const data = await res.json();
+                if (data.matches.length === 0) {
+                    box.innerHTML = '<p class="text-xs text-slate-400">No se detectaron perfiles con este alias en las plataformas consultadas.</p>';
+                } else {
+                    box.innerHTML = data.matches.map(m => `
+                        <div class="flex items-center justify-between p-2 rounded bg-slate-950 border border-slate-800 text-xs">
+                            <span class="font-bold text-sky-400">${m.platform}</span>
+                            <span class="text-slate-400">${m.details}</span>
+                            <a href="${m.url}" target="_blank" class="text-indigo-400 hover:underline">Ver Perfil ↗</a>
+                        </div>
+                    `).join('');
+                }
+            } catch (err) {
+                box.innerHTML = `<p class="text-xs text-red-400">Error: ${err.message}</p>`;
+            }
+        }
+
+        // SUBDOMAINS (CRT.SH)
+        async function runSubdomainScan(e) {
+            e.preventDefault();
+            const domain = document.getElementById('subdomain-target').value.trim();
+            const box = document.getElementById('subdomain-results');
+            box.innerHTML = '<p class="text-xs text-slate-400">Consultando registros Certificate Transparency...</p>';
+
+            try {
+                const res = await fetch('/api/footprint/subdomains', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ domain })
+                });
+                const data = await res.json();
+                if (data.subdomains.length === 0) {
+                    box.innerHTML = '<p class="text-xs text-slate-400">No se encontraron subdominios o el servicio público crt.sh no respondió a tiempo.</p>';
+                } else {
+                    box.innerHTML = `
+                        <p class="text-[11px] text-emerald-400 font-semibold mb-2">Se descubrieron ${data.count} subdominios:</p>
+                        <div class="space-y-1">
+                            ${data.subdomains.map(s => `
+                                <div class="p-1.5 rounded bg-slate-950 border border-slate-800 text-[11px] font-mono text-slate-300 flex justify-between">
+                                    <span>${s}</span>
+                                    <a href="https://${s}" target="_blank" class="text-sky-400 hover:underline">Visitar ↗</a>
+                                </div>
+                            `).join('')}
+                        </div>
+                    `;
+                }
+            } catch (err) {
+                box.innerHTML = `<p class="text-xs text-red-400">Error: ${err.message}</p>`;
+            }
+        }
+
+        // TRACKER & GDPR
+        function toggleTrackerModal() {
+            const m = document.getElementById('modal-add-tracker');
+            m.classList.toggle('hidden');
+        }
+
+        async function loadTracker() {
+            const list = document.getElementById('tracker-list');
+            try {
+                const res = await fetch('/api/tracker');
+                const items = await res.json();
+                if (items.length === 0) {
+                    list.innerHTML = '<p class="text-xs text-slate-400">No hay cuentas en seguimiento. Añade una para gestionar su borrado.</p>';
+                    return;
+                }
+                list.innerHTML = items.map(it => `
+                    <div class="p-3 bg-slate-950 border border-slate-800 rounded-lg flex items-center justify-between text-xs">
+                        <div>
+                            <span class="font-bold text-white">${it.platform_name}</span>
+                            <span class="text-slate-400 block">${it.email_or_username}</span>
+                        </div>
+                        <div class="flex items-center gap-2">
+                            <span class="px-2 py-0.5 rounded text-[10px] font-bold ${it.status === 'Borrado' ? 'bg-emerald-500/20 text-emerald-400' : 'bg-amber-500/20 text-amber-400'}">${it.status}</span>
+                            <button onclick="updateTrackerStatus('${it.id}', '${it.status === 'Borrado' ? 'Pendiente' : 'Borrado'}')" class="text-sky-400 hover:underline text-[11px]">Cambiar</button>
+                            <button onclick="deleteTrackerItem('${it.id}')" class="text-red-400 hover:underline text-[11px]">✕</button>
+                        </div>
+                    </div>
+                `).join('');
+            } catch (err) {
+                list.innerHTML = `<p class="text-xs text-red-400">Error al cargar cuentas</p>`;
+            }
+        }
+
+        async function saveTrackerAccount(e) {
+            e.preventDefault();
+            const platform = document.getElementById('track-platform').value;
+            const username = document.getElementById('track-user').value;
+            const notes = document.getElementById('track-notes').value;
+
+            await fetch('/api/tracker/add', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ platform, username, notes })
+            });
+
+            toggleTrackerModal();
+            loadTracker();
+        }
+
+        async function updateTrackerStatus(id, status) {
+            await fetch('/api/tracker/update', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ id, status })
+            });
+            loadTracker();
+        }
+
+        async function deleteTrackerItem(id) {
+            await fetch('/api/tracker/remove', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ id })
+            });
+            loadTracker();
+        }
+
+        async function generateGdprLetter(e) {
+            e.preventDefault();
+            const name = document.getElementById('gdpr-name').value;
+            const id_num = document.getElementById('gdpr-id').value;
+            const email = document.getElementById('gdpr-email').value;
+            const service = document.getElementById('gdpr-service').value;
+
+            const res = await fetch('/api/gdpr-letter', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ name, id_num, email, service })
+            });
+            const data = await res.json();
+            document.getElementById('gdpr-result-box').classList.remove('hidden');
+            document.getElementById('gdpr-letter-text').value = data.letter;
+        }
+
+        function copyGdprLetter() {
+            const txt = document.getElementById('gdpr-letter-text').value;
+            navigator.clipboard.writeText(txt);
+            alert('Carta formal copiada al portapapeles');
+        }
+
+        // 3. HIGIENE & PASSWORDS
+        async function checkPwnedPassword(e) {
+            e.preventDefault();
+            const password = document.getElementById('pwned-password-input').value;
+            const statusBox = document.getElementById('pwned-status');
+            statusBox.classList.remove('hidden');
+            statusBox.innerHTML = 'Calculando hash SHA-1 y consultando k-Anonymity...';
+
+            const res = await fetch('/api/check-pwned', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ password })
+            });
+            const data = await res.json();
+            if (data.is_leaked) {
+                statusBox.className = "text-xs p-3 rounded-lg border border-red-500/30 bg-red-950/20 text-red-400";
+                statusBox.innerHTML = `<strong>⚠️ CONTRASEÑA FILTRADA:</strong> Aparece en <strong>${data.count.toLocaleString()}</strong> brechas de seguridad conocidas. ¡Cámbiala de inmediato!`;
+            } else {
+                statusBox.className = "text-xs p-3 rounded-lg border border-emerald-500/30 bg-emerald-950/20 text-emerald-400";
+                statusBox.innerHTML = `<strong>✓ SEGURA:</strong> No se ha encontrado esta contraseña en la base de datos de brechas públicas de HIBP.`;
+            }
+        }
+
+        async function loadHygiene() {
+            const res = await fetch('/api/hygiene');
+            const data = await res.json();
+
+            document.getElementById('hygiene-score-display').innerText = `${data.score}%`;
+            document.getElementById('hygiene-progress-text').innerText = `${data.done_count} de ${data.total} completados`;
+
+            const list = document.getElementById('hygiene-items-list');
+            list.innerHTML = data.items.map(it => `
+                <div class="p-4 bg-slate-950 border ${it.done ? 'border-emerald-500/30' : 'border-slate-800'} rounded-xl flex items-start gap-3 transition">
+                    <input type="checkbox" ${it.done ? 'checked' : ''} onchange="toggleHygiene('${it.id}')"
+                        class="mt-1 w-4 h-4 rounded text-sky-600 bg-slate-900 border-slate-700 cursor-pointer">
+                    <div class="flex-1">
+                        <div class="flex items-center gap-2">
+                            <span class="text-xs uppercase font-bold text-sky-400">${it.category}</span>
+                            <h4 class="text-sm font-bold ${it.done ? 'line-through text-slate-400' : 'text-white'}">${it.title}</h4>
+                        </div>
+                        <p class="text-xs text-slate-400 mt-1">${it.desc}</p>
+                    </div>
+                </div>
+            `).join('');
+        }
+
+        async function toggleHygiene(id) {
+            await fetch('/api/hygiene/toggle', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ id })
+            });
+            loadHygiene();
+        }
+
+        // 4. SCANNER DE SECRETOS
+        async function runSecretsScan(e) {
+            e.preventDefault();
+            const path = document.getElementById('secrets-path').value;
+            const box = document.getElementById('secrets-results');
+            box.innerHTML = '<p class="text-xs text-slate-400">Escaneando ficheros locales...</p>';
+
+            const res = await fetch('/api/scan-secrets', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ path })
+            });
+            const findings = await res.json();
+            if (findings.length === 0) {
+                box.innerHTML = '<div class="p-4 bg-slate-950 border border-emerald-500/30 rounded-lg text-emerald-400 text-xs">✓ No se detectaron secretos ni claves privadas en el directorio indicado.</div>';
+            } else {
+                box.innerHTML = findings.map(f => `
+                    <div class="p-3 bg-red-950/20 border border-red-500/30 rounded-lg text-xs space-y-1">
+                        <div class="font-bold text-red-400 flex items-center justify-between">
+                            <span>🚨 ${f.name}</span>
+                            <span class="text-[10px] uppercase font-mono px-1.5 py-0.5 rounded bg-red-500/20">${f.severity}</span>
+                        </div>
+                        <p class="text-slate-300 font-mono text-[11px]">${f.target}</p>
+                        <p class="text-slate-400 text-[11px]">${f.details}</p>
+                    </div>
+                `).join('');
+            }
+        }
+
+        // 5. KNOWLEDGE BASE
+        async function loadKnowledgeBase() {
+            const grid = document.getElementById('learning-cards-grid');
+            const res = await fetch('/api/learning-hub');
+            const cards = await res.json();
+
+            grid.innerHTML = cards.map(c => `
+                <div class="p-5 bg-slate-900 border border-slate-800 rounded-xl space-y-3">
+                    <h4 class="text-sm font-bold text-sky-400">${c.title}</h4>
+                    <p class="text-xs text-slate-300">${c.concept}</p>
+                    <div class="p-2.5 bg-red-950/20 border border-red-500/20 rounded text-[11px] text-slate-400">
+                        <strong class="text-red-400 block mb-1">Escenario de Peligro:</strong>
+                        ${c.danger_scenario}
+                    </div>
+                    <div class="p-2.5 bg-emerald-950/20 border border-emerald-500/20 rounded text-[11px] text-slate-400">
+                        <strong class="text-emerald-400 block mb-1">Remediación:</strong>
+                        ${c.remediation}
+                    </div>
+                </div>
+            `).join('');
+        }
+
+        function escapeHtml(text) {
+            return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+        }
+    </script>
 </body>
 </html>
