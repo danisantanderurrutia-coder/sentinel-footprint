@@ -1,5 +1,6 @@
 """
-FastAPI Server for Sentinel & Footprint Visual Dashboard.
+FastAPI Server for Sentinel & Security Hub Visual Dashboard.
+Powers Web Audits, Digital Footprint, Remediation Snippets, and Security Management.
 """
 from __future__ import annotations
 import os
@@ -12,22 +13,25 @@ from sentinel.modules.auditor.headers import analyze_security_headers
 from sentinel.modules.auditor.owasp_checks import check_sensitive_endpoints
 from sentinel.modules.auditor.compliance import audit_privacy_compliance
 from sentinel.modules.auditor.secrets import scan_local_secrets
+from sentinel.modules.auditor.ssl_checker import inspect_tls_certificate
+from sentinel.modules.auditor.dns_checker import analyze_dns_security
 from sentinel.modules.auditor.knowledge_base import AUDITOR_KNOWLEDGE_BASE
-from sentinel.modules.footprint.hibp import check_password_leak_k_anonymity
+
+from sentinel.modules.footprint.hibp import check_password_leak_k_anonymity, explain_k_anonymity
 from sentinel.modules.footprint.gdpr_engine import generate_erasure_request_es, generate_erasure_request_en
+from sentinel.modules.footprint.osint_scanner import scan_username_footprint, scan_subdomains_crtsh
+from sentinel.modules.footprint.hygiene_manager import get_hygiene_checklist, toggle_hygiene_item
 from sentinel.modules.footprint.tracker import (
     list_tracked_accounts,
     add_account_to_tracker,
     update_account_status,
     remove_tracked_account,
 )
-from sentinel.core.models import Finding, ScanSummary, Severity
+from sentinel.core.models import Finding, Severity
 
-app = FastAPI(title="Sentinel & Footprint Visual Dashboard")
+app = FastAPI(title="Sentinel Security Hub")
 
-# Paths
 TEMPLATE_PATH = os.path.join(os.path.dirname(__file__), "templates", "index.html")
-
 
 @app.get("/", response_class=HTMLResponse)
 def get_dashboard_html():
@@ -36,6 +40,7 @@ def get_dashboard_html():
     with open(TEMPLATE_PATH, "r", encoding="utf-8") as f:
         return f.read()
 
+# ----------------- 1. WEB SECURITY & REMEDIATION -----------------
 
 class WebAuditRequest(BaseModel):
     url: str
@@ -43,15 +48,42 @@ class WebAuditRequest(BaseModel):
 @app.post("/api/audit-web")
 def api_audit_web(payload: WebAuditRequest):
     findings: List[Finding] = []
-    # 1. Cabeceras
-    hdr_findings, _ = analyze_security_headers(payload.url)
+    
+    # 1. Headers & Cookies
+    hdr_findings, raw_headers = analyze_security_headers(payload.url)
     findings.extend(hdr_findings)
-    # 2. Rutas sensibles
+    
+    # 2. Sensitive files (.git, .env, backups)
     active_findings = check_sensitive_endpoints(payload.url)
     findings.extend(active_findings)
-    # 3. Cumplimiento
+    
+    # 3. Privacy compliance
     comp_findings = audit_privacy_compliance(payload.url)
     findings.extend(comp_findings)
+
+    # 4. SSL Inspection
+    ssl_data = inspect_tls_certificate(payload.url)
+    if not ssl_data.get("valid", False) and ssl_data.get("status") != "timeout":
+        findings.append(Finding(
+            id="TLS_INVALID_OR_EXPIRED",
+            name=f"Certificado TLS/SSL Inválido ({ssl_data.get('status')})",
+            severity=Severity.CRITICAL,
+            category="Transport Security",
+            target=payload.url,
+            details=ssl_data.get("details", "Fallo de certificado TLS.")
+        ))
+
+    # 5. DNS Security (SPF / DMARC)
+    dns_data = analyze_dns_security(payload.url)
+    for w in dns_data.get("warnings", []):
+        findings.append(Finding(
+            id="DNS_SECURITY_WARNING",
+            name="Protección DNS/Email Incompleta",
+            severity=Severity.MEDIUM,
+            category="DNS & Identity",
+            target=payload.url,
+            details=w
+        ))
 
     crit = sum(1 for f in findings if f.severity == Severity.CRITICAL)
     high = sum(1 for f in findings if f.severity == Severity.HIGH)
@@ -59,17 +91,21 @@ def api_audit_web(payload: WebAuditRequest):
     low = sum(1 for f in findings if f.severity == Severity.LOW)
     info = sum(1 for f in findings if f.severity == Severity.INFO)
 
+    score = max(0, 100 - (crit * 30 + high * 15 + med * 8 + low * 3))
+
     return {
         "target": payload.url,
+        "score": score,
         "total_findings": len(findings),
         "critical_count": crit,
         "high_count": high,
         "medium_count": med,
         "low_count": low,
         "info_count": info,
+        "ssl_info": ssl_data,
+        "dns_info": dns_data,
         "findings": [f.model_dump() for f in findings]
     }
-
 
 class SecretsScanRequest(BaseModel):
     path: str = "."
@@ -79,6 +115,31 @@ def api_scan_secrets(payload: SecretsScanRequest):
     findings = scan_local_secrets(payload.path)
     return [f.model_dump() for f in findings]
 
+# ----------------- 2. DIGITAL FOOTPRINT & OSINT -----------------
+
+class UsernameScanRequest(BaseModel):
+    username: str
+
+@app.post("/api/footprint/username")
+def api_scan_username(payload: UsernameScanRequest):
+    results = scan_username_footprint(payload.username)
+    return {
+        "username": payload.username,
+        "detected_count": len(results),
+        "matches": results
+    }
+
+class SubdomainScanRequest(BaseModel):
+    domain: str
+
+@app.post("/api/footprint/subdomains")
+def api_scan_subdomains(payload: SubdomainScanRequest):
+    subdomains = scan_subdomains_crtsh(payload.domain)
+    return {
+        "domain": payload.domain,
+        "count": len(subdomains),
+        "subdomains": subdomains
+    }
 
 class PwnedCheckRequest(BaseModel):
     password: str
@@ -91,7 +152,6 @@ def api_check_pwned(payload: PwnedCheckRequest):
         "count": count,
         "prefix": prefix
     }
-
 
 class GdprRequest(BaseModel):
     name: str
@@ -111,12 +171,10 @@ def api_gdpr_letter(payload: GdprRequest):
     )
     return {"letter": letter}
 
-
 @app.get("/api/tracker")
 def api_get_tracker():
     items = list_tracked_accounts()
     return [item.model_dump() for item in items]
-
 
 class TrackerAddRequest(BaseModel):
     platform: str
@@ -128,7 +186,6 @@ def api_add_tracker(payload: TrackerAddRequest):
     item = add_account_to_tracker(payload.platform, payload.username, payload.notes or "")
     return item.model_dump()
 
-
 class TrackerUpdateRequest(BaseModel):
     id: str
     status: str
@@ -138,7 +195,6 @@ def api_update_tracker(payload: TrackerUpdateRequest):
     success = update_account_status(payload.id, payload.status)
     return {"success": success}
 
-
 class TrackerRemoveRequest(BaseModel):
     id: str
 
@@ -147,6 +203,28 @@ def api_remove_tracker(payload: TrackerRemoveRequest):
     success = remove_tracked_account(payload.id)
     return {"success": success}
 
+# ----------------- 3. DIGITAL HYGIENE & LEARNING -----------------
+
+@app.get("/api/hygiene")
+def api_get_hygiene():
+    items = get_hygiene_checklist()
+    done_count = sum(1 for i in items if i.get("done", False))
+    total = len(items)
+    score = int((done_count / total) * 100) if total > 0 else 0
+    return {
+        "score": score,
+        "done_count": done_count,
+        "total": total,
+        "items": items
+    }
+
+class HygieneToggleRequest(BaseModel):
+    id: str
+
+@app.post("/api/hygiene/toggle")
+def api_toggle_hygiene(payload: HygieneToggleRequest):
+    updated = toggle_hygiene_item(payload.id)
+    return {"success": True, "items": updated}
 
 @app.get("/api/learning-hub")
 def api_learning_hub():
