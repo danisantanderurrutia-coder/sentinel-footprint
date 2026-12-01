@@ -20,7 +20,7 @@ SECRET_PATTERNS: List[Tuple[str, str, Severity, re.Pattern]] = [
         "AWS_ACCESS_KEY",
         "AWS Access Key ID",
         Severity.HIGH,
-        re.compile(r"(?<![A-Z0-9])[A-Z0-9]{20}(?![A-Z0-9])")
+        re.compile(r"(?<![A-Z0-9])(?:AKIA|ASIA|ABIA|ACCA)[A-Z0-9]{16}(?![A-Z0-9])")
     ),
     (
         "AWS_SECRET_KEY",
@@ -72,8 +72,8 @@ SECRET_PATTERNS: List[Tuple[str, str, Severity, re.Pattern]] = [
     )
 ]
 
-IGNORE_DIRS = {".git", ".svn", "node_modules", ".venv", "venv", "__pycache__", ".pytest_cache", ".idea", ".vscode"}
-IGNORE_EXTS = {".png", ".jpg", ".jpeg", ".ico", ".gif", ".pdf", ".zip", ".tar.gz", ".pyc", ".woff", ".woff2", ".ttf"}
+IGNORE_DIRS = {".git", ".svn", "node_modules", ".venv", "venv", "__pycache__", ".pytest_cache", ".idea", ".vscode", "dist", "build", ".next", "referencias"}
+IGNORE_EXTS = {".png", ".jpg", ".jpeg", ".ico", ".gif", ".pdf", ".zip", ".tar.gz", ".pyc", ".woff", ".woff2", ".ttf", ".glb", ".gltf", ".mp4", ".mov", ".wav", ".mp3", ".lock"}
 
 
 def scan_local_secrets(target_path: str) -> List[Finding]:
@@ -100,17 +100,35 @@ def scan_local_secrets(target_path: str) -> List[Finding]:
         for root, dirs, files in os.walk(abs_target):
             dirs[:] = [d for d in dirs if d not in IGNORE_DIRS]
             for file in files:
-                # Alerta inmediata si existe un archivo .env no ignorado
-                if file.startswith(".env") and not file.endswith((".example", ".sample")):
-                    findings.append(Finding(
-                        id="EXPOSED_ENV_FILE",
-                        name="Archivo .env detectado en el repositorio",
-                        severity=Severity.HIGH,
-                        category="Secret Management",
-                        target=os.path.join(root, file),
-                        details="Los archivos .env suelen contener credenciales de producción. Deben estar en .gitignore.",
-                        educational_card=AUDITOR_KNOWLEDGE_BASE.get("HARDCODED_SECRET")
-                    ))
+                # Alerta solo si existe un archivo .env no ignorado por git
+                if file.startswith(".env") and not file.endswith((".example", ".sample", ".template")):
+                    full_env = os.path.join(root, file)
+                    is_git_ignored = False
+                    if os.path.isdir(os.path.join(abs_target, ".git")):
+                        try:
+                            import subprocess
+                            chk = subprocess.run(
+                                ["git", "-C", abs_target, "check-ignore", "-q", full_env],
+                                capture_output=True,
+                                timeout=2,
+                            )
+                            is_git_ignored = (chk.returncode == 0)
+                        except Exception:
+                            pass
+                    if not is_git_ignored:
+                        findings.append(Finding(
+                            id="EXPOSED_ENV_FILE",
+                            name="Archivo .env NO ignorado por Git",
+                            severity=Severity.HIGH,
+                            category="Secret Management",
+                            target=full_env,
+                            details="Archivo .env detectado fuera de .gitignore. Añádelo a .gitignore para evitar subir secretos.",
+                            educational_card=AUDITOR_KNOWLEDGE_BASE.get("HARDCODED_SECRET")
+                        ))
+                    continue
+
+                if file.startswith("test_") or file.endswith((".test.ts", ".test.js", ".spec.ts", ".spec.js")):
+                    continue
 
                 ext = os.path.splitext(file)[1].lower()
                 if ext not in IGNORE_EXTS:

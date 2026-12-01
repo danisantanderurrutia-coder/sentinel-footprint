@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 from typing import List, Dict, Any, Optional
 from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
@@ -16,6 +17,13 @@ from sentinel.modules.auditor.secrets import scan_local_secrets
 from sentinel.modules.auditor.ssl_checker import inspect_tls_certificate
 from sentinel.modules.auditor.dns_checker import analyze_dns_security
 from sentinel.modules.auditor.knowledge_base import AUDITOR_KNOWLEDGE_BASE
+from sentinel.modules.auditor.web_quality import (
+    discover_web_fleet,
+    audit_web_project,
+    load_local_evaluations,
+    save_local_evaluation,
+    _resolve_github_owner,
+)
 
 from sentinel.modules.footprint.hibp import check_password_leak_k_anonymity, explain_k_anonymity
 from sentinel.modules.footprint.gdpr_engine import generate_erasure_request_es, generate_erasure_request_en
@@ -30,6 +38,12 @@ from sentinel.modules.footprint.tracker import (
 from sentinel.core.models import Finding, Severity
 
 app = FastAPI(title="Sentinel Security Hub")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 TEMPLATE_PATH = os.path.join(os.path.dirname(__file__), "templates", "index.html")
 
@@ -232,3 +246,60 @@ def api_learning_hub():
     for card in AUDITOR_KNOWLEDGE_BASE.values():
         cards.append(card.model_dump())
     return cards
+
+# ----------------- 4. WEB FLEET QUALITY AUDITOR (DOCUMENTS + GITHUB) -----------------
+
+@app.get("/api/fleet")
+def api_get_web_fleet(github_owner: Optional[str] = ""):
+    owner = _resolve_github_owner(github_owner or "")
+    fleet = discover_web_fleet(include_github_api=True, github_owner=owner)
+    return {
+        "owner": owner,
+        "documents_root": os.path.expanduser("~/Documents"),
+        "count": len(fleet),
+        "projects": fleet,
+    }
+
+@app.get("/api/fleet/saved")
+def api_get_saved_fleet_evaluations():
+    return load_local_evaluations()
+
+class FleetAuditRequest(BaseModel):
+    project_id: Optional[str] = ""
+    local_path: Optional[str] = ""
+    live_url: Optional[str] = ""
+    project_name: Optional[str] = ""
+
+@app.post("/api/fleet/audit")
+def api_audit_fleet_project(payload: FleetAuditRequest):
+    report = audit_web_project(
+        local_path=payload.local_path or "",
+        live_url=payload.live_url or "",
+        project_name=payload.project_name or "",
+    )
+    pid = (payload.project_id or payload.project_name or report.get("project_name", "web")).lower().replace(" ", "-")
+    save_local_evaluation(pid, report)
+    return report
+
+class FleetBatchAuditRequest(BaseModel):
+    limit: int = 35
+    github_owner: Optional[str] = ""
+
+@app.post("/api/fleet/audit-all")
+def api_audit_all_fleet(payload: FleetBatchAuditRequest):
+    fleet = discover_web_fleet(include_github_api=True, github_owner=payload.github_owner or "")[: payload.limit]
+    results = []
+    for proj in fleet:
+        report = audit_web_project(
+            local_path=proj.get("local_path", ""),
+            live_url=proj.get("pages_url", ""),
+            project_name=proj.get("name", ""),
+        )
+        save_local_evaluation(proj["id"], report, proj)
+        results.append(report)
+    avg_score = int(round(sum(r["overall_score"] for r in results) / len(results))) if results else 0
+    return {
+        "audited_count": len(results),
+        "average_score": avg_score,
+        "reports": results,
+    }

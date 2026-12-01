@@ -14,7 +14,8 @@ build/
 dist/
 *.egg-info/
 
-# Local reports & data
+# Local reports & data (never upload personal web evaluations)
+local_reports/
 report_*.html
 reporte_*.html
 *.json
