@@ -1,12 +1,19 @@
 """
-Web Fleet & Quality Auditor for Sentinel.
-Discovers Daniel's web projects in ~/Documents and GitHub (@danisantanderurrutia-coder),
-and evaluates whether each web page is genuinely good across 5 pillars:
-  1. Seguridad & Secretos (headers, HTTPS, no leaked API keys / .env, target="_blank" rel="noopener")
-  2. SEO & Identidad Social (title, meta description, OpenGraph, favicon, canonical)
-  3. Accesibilidad & Semántica Mobile (html lang, viewport, alt attributes, semantic landmarks, headings)
-  4. Rendimiento & Arquitectura de Assets (response time, HTML weight, heavy unoptimized assets, scripts)
-  5. Despliegue & Higiene de Código (HTTP 200 live status, GitHub Pages CI/CD, .gitignore, clean git)
+Sentinel 4-Role Web Inspector & Fleet Quality Auditor.
+Evaluates any web project (Local ~/Documents folder, GitHub repository, or Live URL)
+under Sentinel's 4 Specialized Roles ("Títulos") + Site Context Profile:
+
+  1. SENTINEL // CISO (Ciberseguridad, Secretos, Cabeceras OWASP, TLS & Third-Party Embeds #9)
+  2. SENTINEL // DPO & LEGAL (RGPD/LOPD/Impressum, Políticas #1-#3/#5, Consentimiento Cookies #4 & Forms #6,
+     Minimización #7, Tracking Disclosure #8, Datos del Negocio #16, Ley Local #18 + Integridad #14/#15/#17)
+  3. SENTINEL // UX & A11Y (Alt-Text #10, Contraste #11, Teclado #12, Botones Claros #13 & Salud de Formularios)
+  4. SENTINEL // GROWTH & SEO (robots.txt sin bloqueo, sitemap.xml, Títulos/Metas, Indexación,
+     Google Search Console, Google Analytics GA4/GTM, Microsoft Clarity & Meta Pixel)
+
+Supports 3 Site Profiles so non-commercial sites aren't penalized for commercial trackers/refunds:
+  - 'commercial' : Agencia, SaaS, E-Commerce, Servicios Profesionales
+  - 'portfolio'  : Portafolio Personal, CV Interactivo, Marca Personal
+  - 'academic'   : Divulgación Científica, Tesis, Museo Digital, ONG / Comunidad
 """
 from __future__ import annotations
 
@@ -15,13 +22,13 @@ import os
 import re
 import subprocess
 import time
+import urllib.parse
 from html.parser import HTMLParser
 from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 
 from sentinel.core.config import settings
-from sentinel.modules.auditor.headers import analyze_security_headers
 from sentinel.modules.auditor.secrets import scan_local_secrets
 
 DOCUMENTS_ROOT = os.path.expanduser("~/Documents")
@@ -41,6 +48,27 @@ IGNORE_SCAN_DIRS = {
     ".next",
     "referencias",
 }
+
+VAGUE_CTA_TEXTS = {
+    "click here",
+    "click aqui",
+    "clic aquí",
+    "clic aqui",
+    "haz clic aquí",
+    "haz clic aqui",
+    "aquí",
+    "aqui",
+    "here",
+    "link",
+    "enlace",
+    "more",
+    "más",
+}
+
+EXCESSIVE_FORM_FIELD_PATTERNS = re.compile(
+    r"(?:dni|nif|nie|rut|pasaporte|passport|ssn|social.?security|fecha.?nacimiento|birth.?date|estado.?civil|religion|ingresos)",
+    re.IGNORECASE,
+)
 
 
 def _resolve_github_owner(explicit_owner: str = "") -> str:
@@ -64,34 +92,76 @@ def _resolve_github_owner(explicit_owner: str = "") -> str:
     return ""
 
 
-class WebQualityHTMLParser(HTMLParser):
-    """Lightweight stdlib HTML analyzer for SEO, Accessibility, Security, and Assets."""
+class SentinelFourRoleHTMLParser(HTMLParser):
+    """Deep stdlib HTML inspector covering CISO, DPO/Legal, UX/A11y, and Growth/SEO."""
 
     def __init__(self) -> None:
         super().__init__()
         self.html_lang: Optional[str] = None
         self.in_title = False
         self.title_parts: List[str] = []
+        self.in_button = False
+        self.current_button_has_aria = False
+        self.current_button_text: List[str] = []
+        self.in_a = False
+        self.current_a_has_aria = False
+        self.current_a_text: List[str] = []
+        self.in_form = False
+        self.current_form: Dict[str, Any] = {}
+        self.in_style = False
+        self.style_chunks: List[str] = []
+
+        # Meta & SEO
         self.meta_description: Optional[str] = None
         self.meta_viewport: Optional[str] = None
+        self.meta_robots: str = ""
+        self.google_site_verification: Optional[str] = None
         self.meta_charset: bool = False
         self.og_tags: Dict[str, str] = {}
         self.has_favicon = False
         self.has_canonical = False
+
+        # Structure & A11y
         self.h1_count = 0
         self.heading_count = 0
         self.semantic_tags: set[str] = set()
         self.img_total = 0
         self.img_missing_alt = 0
+        self.empty_buttons = 0
+        self.vague_ctas = 0
+        self.total_buttons = 0
+        self.positive_tabindex_count = 0
+        self.clickable_div_without_a11y = 0
+        self.has_skip_link = False
+
+        # Security & Third-party embeds (#9)
         self.external_blank_unsafe = 0
         self.http_mixed_links: List[str] = []
+        self.iframes: List[Dict[str, str]] = []
+        self.external_Embed_domains: set[str] = set()
         self.script_srcs: List[str] = []
-        self.inline_scripts_count = 0
-        self.has_root_mount = False
+
+        # Forms (#6, #7 & Form Testing)
+        self.forms: List[Dict[str, Any]] = []
+
+        # Links for Legal & Business discovery (#1, #2, #3, #5, #16)
+        self.links: List[Tuple[str, str]] = []
+        self.has_mailto_or_tel = False
+        self.has_address_tag = False
 
     def handle_starttag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]) -> None:
         t = tag.lower()
         attr_map = {k.lower(): (v or "") for k, v in attrs}
+
+        # Keyboard anti-patterns on any element
+        tab_idx = attr_map.get("tabindex", "").strip()
+        if tab_idx.lstrip("-").isdigit():
+            if int(tab_idx) > 0:
+                self.positive_tabindex_count += 1
+
+        if t in {"div", "span"} and ("onclick" in attr_map):
+            if "role" not in attr_map and "tabindex" not in attr_map:
+                self.clickable_div_without_a11y += 1
 
         if t == "html":
             lang = attr_map.get("lang", "").strip()
@@ -100,6 +170,9 @@ class WebQualityHTMLParser(HTMLParser):
 
         elif t == "title":
             self.in_title = True
+
+        elif t == "style":
+            self.in_style = True
 
         elif t == "meta":
             if "charset" in attr_map:
@@ -111,6 +184,10 @@ class WebQualityHTMLParser(HTMLParser):
                 self.meta_description = content
             elif name == "viewport" and content:
                 self.meta_viewport = content
+            elif name == "robots" and content:
+                self.meta_robots = content.lower()
+            elif name == "google-site-verification" and content:
+                self.google_site_verification = content
             if prop.startswith("og:") and content:
                 self.og_tags[prop] = content
             if attr_map.get("http-equiv", "").lower() == "content-type" and "charset" in content.lower():
@@ -123,7 +200,9 @@ class WebQualityHTMLParser(HTMLParser):
                 self.has_favicon = True
             if "canonical" in rel and href:
                 self.has_canonical = True
-            if href.startswith("http://") and not href.startswith("http://localhost") and not href.startswith("http://127.0.0.1"):
+            if href.startswith("https://fonts.googleapis.com") or href.startswith("https://use.typekit.net"):
+                self.external_Embed_domains.add(urllib.parse.urlparse(href).netloc)
+            if href.startswith("http://") and not href.startswith(("http://localhost", "http://127.0.0.1")):
                 self.http_mixed_links.append(href)
 
         elif t == "h1":
@@ -135,26 +214,76 @@ class WebQualityHTMLParser(HTMLParser):
         elif t in {"main", "nav", "header", "footer", "section", "article"}:
             self.semantic_tags.add(t)
 
-        elif t == "div":
-            div_id = attr_map.get("id", "").lower()
-            if div_id in {"root", "app", "__next"}:
-                self.has_root_mount = True
+        elif t == "address":
+            self.has_address_tag = True
 
         elif t == "img":
             self.img_total += 1
             if "alt" not in attr_map:
                 self.img_missing_alt += 1
+            elif self.in_button:
+                if attr_map.get("alt", "").strip():
+                    self.current_button_has_aria = True
             src = attr_map.get("src", "").strip()
             if src.startswith("http://") and not src.startswith("http://localhost"):
                 self.http_mixed_links.append(src)
+
+        elif t == "iframe":
+            src = attr_map.get("src", "").strip()
+            sandbox = attr_map.get("sandbox", "")
+            title = attr_map.get("title", "")
+            domain = urllib.parse.urlparse(src).netloc if src.startswith("http") else "local-iframe"
+            if domain and domain != "local-iframe":
+                self.external_Embed_domains.add(domain)
+            self.iframes.append({"src": src, "domain": domain, "sandbox": sandbox, "title": title})
 
         elif t == "a":
             href = attr_map.get("href", "").strip()
             target = attr_map.get("target", "").lower()
             rel = attr_map.get("rel", "").lower()
+            if href.startswith(("mailto:", "tel:")):
+                self.has_mailto_or_tel = True
+            if href.startswith("#main") or href.startswith("#content") or href.startswith("#contenido"):
+                self.has_skip_link = True
             if target == "_blank" and href.startswith("http"):
                 if "noopener" not in rel and "noreferrer" not in rel:
                     self.external_blank_unsafe += 1
+            self.in_a = True
+            self.current_a_has_aria = bool(attr_map.get("aria-label", "").strip() or attr_map.get("title", "").strip())
+            self.current_a_text = [href]
+
+        elif t == "button":
+            self.total_buttons += 1
+            self.in_button = True
+            self.current_button_has_aria = bool(
+                attr_map.get("aria-label", "").strip() or attr_map.get("title", "").strip()
+            )
+            self.current_button_text = []
+
+        elif t == "form":
+            self.in_form = True
+            self.current_form = {
+                "action": attr_map.get("action", "").strip(),
+                "method": attr_map.get("method", "get").lower(),
+                "has_onsubmit_attr": "onsubmit" in attr_map or "data-netlify" in attr_map,
+                "inputs": [],
+                "has_checkbox": False,
+                "excessive_fields": [],
+            }
+
+        elif t in {"input", "textarea", "select"}:
+            inp_type = attr_map.get("type", "text").lower()
+            inp_name = f"{attr_map.get('name', '')} {attr_map.get('id', '')} {attr_map.get('placeholder', '')}".strip()
+            if inp_type == "submit" or inp_type == "button":
+                self.total_buttons += 1
+                if not attr_map.get("value", "").strip() and not attr_map.get("aria-label", "").strip():
+                    self.empty_buttons += 1
+            if self.in_form:
+                self.current_form["inputs"].append({"type": inp_type, "name": inp_name})
+                if inp_type == "checkbox":
+                    self.current_form["has_checkbox"] = True
+                if EXCESSIVE_FORM_FIELD_PATTERNS.search(inp_name):
+                    self.current_form["excessive_fields"].append(inp_name[:40])
 
         elif t == "script":
             src = attr_map.get("src", "").strip()
@@ -162,24 +291,51 @@ class WebQualityHTMLParser(HTMLParser):
                 self.script_srcs.append(src)
                 if src.startswith("http://") and not src.startswith("http://localhost"):
                     self.http_mixed_links.append(src)
-            else:
-                self.inline_scripts_count += 1
 
     def handle_endtag(self, tag: str) -> None:
-        if tag.lower() == "title":
+        t = tag.lower()
+        if t == "title":
             self.in_title = False
+        elif t == "style":
+            self.in_style = False
+        elif t == "button" and self.in_button:
+            self.in_button = False
+            txt = "".join(self.current_button_text).strip()
+            if not txt and not self.current_button_has_aria:
+                self.empty_buttons += 1
+            elif txt.lower() in VAGUE_CTA_TEXTS:
+                self.vague_ctas += 1
+        elif t == "a" and self.in_a:
+            self.in_a = False
+            href = self.current_a_text[0] if self.current_a_text else ""
+            txt = "".join(self.current_a_text[1:]).strip()
+            self.links.append((href, txt))
+            if txt.lower() in VAGUE_CTA_TEXTS and not self.current_a_has_aria:
+                self.vague_ctas += 1
+        elif t == "form" and self.in_form:
+            self.in_form = False
+            self.forms.append(self.current_form)
 
     def handle_data(self, data: str) -> None:
         if self.in_title:
             self.title_parts.append(data)
+        if self.in_style:
+            self.style_chunks.append(data)
+        if self.in_button:
+            self.current_button_text.append(data)
+        if self.in_a:
+            self.current_a_text.append(data)
 
     @property
     def title(self) -> str:
         return "".join(self.title_parts).strip()
 
+    @property
+    def inline_css(self) -> str:
+        return "\n".join(self.style_chunks)
+
 
 def _normalize_repo_slug(remote_url: str, target_owner: str = "") -> Optional[str]:
-    """Extract repo name from git remote URL if it belongs to target_owner (or any owner if unspecified)."""
     if not remote_url:
         return None
     m = re.search(r"github\.com[:/]([^/]+)/([^/.]+?)(?:\.git)?$", remote_url.strip())
@@ -191,7 +347,6 @@ def _normalize_repo_slug(remote_url: str, target_owner: str = "") -> Optional[st
 
 
 def _detect_entry_html(project_dir: str) -> Optional[str]:
-    """Find the primary HTML entry file in a web project."""
     candidates = [
         os.path.join(project_dir, "index.html"),
         os.path.join(project_dir, "web", "index.html"),
@@ -206,7 +361,6 @@ def _detect_entry_html(project_dir: str) -> Optional[str]:
 
 
 def _detect_stack(project_dir: str, entry_html: Optional[str]) -> str:
-    """Detect the frontend tech stack of a project."""
     pkg_candidates = [
         os.path.join(project_dir, "package.json"),
         os.path.join(project_dir, "web", "package.json"),
@@ -249,9 +403,7 @@ def _detect_stack(project_dir: str, entry_html: Optional[str]) -> str:
 
 
 def discover_web_fleet(include_github_api: bool = True, github_owner: str = "") -> List[Dict[str, Any]]:
-    """
-    Discover all web projects across ~/Documents and optionally correlate with GitHub repositories.
-    """
+    """Discover all web projects across ~/Documents and optionally correlate with GitHub."""
     owner = _resolve_github_owner(github_owner)
     local_by_repo: Dict[str, Dict[str, Any]] = {}
     standalone_local: List[Dict[str, Any]] = []
@@ -276,7 +428,6 @@ def discover_web_fleet(include_github_api: bool = True, github_owner: str = "") 
             if not (entry_html or (has_git and has_pkg)):
                 continue
 
-            # Skip nested web folder if parent was already registered as a git repo
             parent_dir = os.path.dirname(root)
             if not has_git and os.path.isdir(os.path.join(parent_dir, ".git")) and _detect_entry_html(parent_dir):
                 continue
@@ -295,7 +446,6 @@ def discover_web_fleet(include_github_api: bool = True, github_owner: str = "") 
                 except Exception:
                     pass
 
-                # Ignore third-party cloned repos when owner is known
                 if remote_url and owner and not repo_slug:
                     dirs[:] = []
                     continue
@@ -328,16 +478,11 @@ def discover_web_fleet(include_github_api: bool = True, github_owner: str = "") 
                 standalone_local.append(item)
                 dirs[:] = []
 
-    # Correlate with live GitHub repos via gh CLI or public API if requested
     gh_repos: List[Dict[str, Any]] = []
     if include_github_api and owner:
         try:
             out = subprocess.check_output(
-                [
-                    "gh", "repo", "list", owner,
-                    "--limit", "40",
-                    "--json", "name,url,homepageUrl,description",
-                ],
+                ["gh", "repo", "list", owner, "--limit", "40", "--json", "name,url,homepageUrl,description"],
                 stderr=subprocess.DEVNULL,
                 text=True,
                 timeout=6,
@@ -402,7 +547,6 @@ def discover_web_fleet(include_github_api: bool = True, github_owner: str = "") 
                 "has_ci_workflow": True,
             })
 
-    # Append any local git repos that weren't in gh_repos list + standalone local web apps
     for key, item in local_by_repo.items():
         if key not in seen_slugs:
             fleet.append(item)
@@ -412,13 +556,11 @@ def discover_web_fleet(include_github_api: bool = True, github_owner: str = "") 
             fleet.append(item)
             seen_slugs.add(item["name"].lower())
 
-    # Sort: projects with both Local + GitHub first, then GitHub Pages, then Local only
     fleet.sort(key=lambda x: (not (x["has_local"] and x["has_github"]), not x["has_github"], x["name"].lower()))
     return fleet
 
 
 def _find_large_assets(project_dir: str, threshold_mb: float = 2.5) -> List[Tuple[str, float]]:
-    """Find unoptimized static assets > threshold_mb inside public/assets/src/root."""
     large: List[Tuple[str, float]] = []
     if not project_dir or not os.path.isdir(project_dir):
         return large
@@ -426,7 +568,7 @@ def _find_large_assets(project_dir: str, threshold_mb: float = 2.5) -> List[Tupl
     threshold_bytes = threshold_mb * 1024 * 1024
 
     for root, dirs, files in os.walk(project_dir):
-        dirs[:] = [d for d in dirs if d not in IGNORE_SCAN_DIRS and d != "dist" and not d.startswith(".")]
+        dirs[:] = [d for d in dirs if d not in IGNORE_SCAN_DIRS and not d.startswith(".")]
         for fname in files:
             ext = os.path.splitext(fname)[1].lower()
             if ext in asset_exts:
@@ -442,41 +584,220 @@ def _find_large_assets(project_dir: str, threshold_mb: float = 2.5) -> List[Tupl
     return large[:6]
 
 
-def _scan_source_seo_a11y_hints(project_dir: str) -> Dict[str, bool]:
-    """For SPA (React/Vite) projects, check if src/ components dynamically set document.title or alt attributes."""
-    hints = {"sets_doc_title": False, "has_aria": False, "has_semantic_jsx": False}
-    src_dir = os.path.join(project_dir, "src")
-    if not os.path.isdir(src_dir):
-        src_dir = os.path.join(project_dir, "web", "src")
-    if not os.path.isdir(src_dir):
-        return hints
+def _scan_project_corpus(project_dir: str, raw_html: str) -> Dict[str, Any]:
+    """
+    Inspect local source tree (JSX/TSX/HTML/CSS/public) + HTML to detect:
+      - Trackers (GA4, GTM, Clarity, Meta Pixel, Search Console)
+      - Legal policies & Cookie Consent banners
+      - Form handlers & consent checkboxes
+      - Keyboard / Focus / Contrast CSS patterns
+      - Local robots.txt & sitemap.xml files
+    """
+    corpus_chunks = [raw_html] if raw_html else []
+    css_chunks: List[str] = []
+    local_files_lower: set[str] = set()
+    local_robots_txt: Optional[str] = None
+    local_has_sitemap = False
 
-    for root, _, files in os.walk(src_dir):
-        for fname in files:
-            if fname.endswith((".tsx", ".jsx", ".ts", ".js")):
-                try:
-                    with open(os.path.join(root, fname), "r", encoding="utf-8", errors="ignore") as f:
-                        txt = f.read()
-                    if "document.title" in txt:
-                        hints["sets_doc_title"] = True
-                    if "aria-label" in txt or "role=" in txt:
-                        hints["has_aria"] = True
-                    if any(tag in txt for tag in ("<main", "<nav", "<header", "<footer", "<section")):
-                        hints["has_semantic_jsx"] = True
-                except OSError:
-                    pass
-    return hints
+    if project_dir and os.path.isdir(project_dir):
+        for root, dirs, files in os.walk(project_dir):
+            dirs[:] = [d for d in dirs if d not in IGNORE_SCAN_DIRS and not d.startswith(".")]
+            for fname in files:
+                low = fname.lower()
+                local_files_lower.add(low)
+                full_p = os.path.join(root, fname)
+                if low == "robots.txt" and local_robots_txt is None:
+                    try:
+                        with open(full_p, "r", encoding="utf-8", errors="ignore") as f:
+                            local_robots_txt = f.read()
+                    except OSError:
+                        pass
+                elif low in {"sitemap.xml", "sitemap-index.xml", "sitemap.ts", "sitemap.js"}:
+                    local_has_sitemap = True
+                elif low.endswith((".tsx", ".jsx", ".ts", ".js", ".html", ".astro", ".vue", ".md")):
+                    try:
+                        if os.path.getsize(full_p) < 350_000:
+                            with open(full_p, "r", encoding="utf-8", errors="ignore") as f:
+                                corpus_chunks.append(f.read())
+                    except OSError:
+                        pass
+                elif low.endswith(".css"):
+                    try:
+                        if os.path.getsize(full_p) < 250_000:
+                            with open(full_p, "r", encoding="utf-8", errors="ignore") as f:
+                                css_chunks.append(f.read())
+                    except OSError:
+                        pass
+
+    full_text = "\n".join(corpus_chunks)
+    low_text = full_text.lower()
+    css_text = "\n".join(css_chunks).lower()
+
+    # Analytics & Growth sensors (use case-sensitive IDs so Tailwind bg-transparent never false-matches G-XXXX!)
+    has_ga4 = bool(
+        re.search(r"\bG-[A-Z0-9]{8,12}\b", full_text)
+        or "googletagmanager.com/gtag/js" in low_text
+        or "gtag('config'" in low_text
+        or 'gtag("config"' in low_text
+    )
+    has_gtm = bool(
+        re.search(r"\bGTM-[A-Z0-9]{5,10}\b", full_text)
+        or "googletagmanager.com/gtm.js" in low_text
+    )
+    has_clarity = "clarity.ms/tag" in low_text or "window.clarity" in low_text
+    has_meta_pixel = "connect.facebook.net" in low_text or "fbevents.js" in low_text or "fbq('init'" in low_text or 'fbq("init"' in low_text
+    has_gsc_meta = "google-site-verification" in low_text
+
+    # Legal & Compliance signals
+    has_privacy_policy = any(
+        kw in low_text or any(kw in fn for fn in local_files_lower)
+        for kw in ("privacy policy", "política de privacidad", "politica de privacidad", "datenschutzerklärung", "datenschutz", "/privacy", "/privacidad")
+    )
+    has_terms = any(
+        kw in low_text or any(kw in fn for fn in local_files_lower)
+        for kw in ("terms and conditions", "terms of service", "términos y condiciones", "terminos y condiciones", "condiciones de uso", "/terms", "/terminos", "agb")
+    )
+    has_cookie_policy = any(
+        kw in low_text or any(kw in fn for fn in local_files_lower)
+        for kw in ("cookie policy", "política de cookies", "politica de cookies", "uso de cookies", "/cookies")
+    )
+    has_cookie_consent = any(
+        kw in low_text
+        for kw in (
+            "cookiebot",
+            "onetrust",
+            "klaro",
+            "tarteaucitron",
+            "cookie-consent",
+            "cookieconsent",
+            "cookie-banner",
+            "aceptar cookies",
+            "accept cookies",
+            "configurar cookies",
+        )
+    )
+    has_refund_policy = any(
+        kw in low_text or any(kw in fn for fn in local_files_lower)
+        for kw in ("refund policy", "política de reembolso", "politica de reembolso", "devoluciones", "derecho de desistimiento", "widerrufsrecht", "/refund")
+    )
+    has_business_details = any(
+        kw in low_text
+        for kw in ("impressum", "aviso legal", "razón social", "razon social", "nif", "cif", "ust-idnr", "contacto@", "mailto:", "derechos reservados", "© 202")
+    )
+    has_local_law_ref = any(
+        kw in low_text
+        for kw in ("rgpd", "gdpr", "lopdgdd", "ley 19.628", "ley 21.719", "ccpa", "ddg", "tmg", "aepd")
+    )
+
+    # Form handlers in SPA
+    has_js_form_handler = any(
+        kw in low_text
+        for kw in ("onsubmit", "handlesubmit", "formspree.io", "web3forms", "emailjs", "fetch(", "mailto:")
+    )
+    has_spa_forms = "<form" in low_text
+
+    # UX & A11y CSS signals
+    removes_outline_badly = (
+        ("outline: none" in css_text or "outline:none" in css_text or "outline: 0" in css_text)
+        and "focus-visible" not in css_text
+        and "focus:" not in low_text
+    )
+    has_focus_styles = "focus-visible" in css_text or "focus:ring" in low_text or "focus:border" in low_text or ":focus" in css_text
+    has_semantic_jsx = any(tag in low_text for tag in ("<main", "<nav", "<header", "<footer", "<section"))
+
+    return {
+        "has_ga4": has_ga4,
+        "has_gtm": has_gtm,
+        "has_clarity": has_clarity,
+        "has_meta_pixel": has_meta_pixel,
+        "has_gsc_meta": has_gsc_meta,
+        "has_privacy_policy": has_privacy_policy,
+        "has_terms": has_terms,
+        "has_cookie_policy": has_cookie_policy,
+        "has_cookie_consent": has_cookie_consent,
+        "has_refund_policy": has_refund_policy,
+        "has_business_details": has_business_details,
+        "has_local_law_ref": has_local_law_ref,
+        "has_js_form_handler": has_js_form_handler,
+        "has_spa_forms": has_spa_forms,
+        "removes_outline_badly": removes_outline_badly,
+        "has_focus_styles": has_focus_styles,
+        "has_semantic_jsx": has_semantic_jsx,
+        "local_robots_txt": local_robots_txt,
+        "local_has_sitemap": local_has_sitemap,
+    }
+
+
+def _probe_robots_and_sitemap(live_url: str, local_robots: Optional[str], local_sitemap: bool) -> Dict[str, Any]:
+    """Check /robots.txt and /sitemap.xml on live URL (or fall back to local files)."""
+    robots_found = bool(local_robots)
+    robots_blocks_all = False
+    robots_mentions_sitemap = False
+    sitemap_found = local_sitemap
+
+    if local_robots:
+        robots_blocks_all = _does_robots_block_root(local_robots)
+        robots_mentions_sitemap = "sitemap:" in local_robots.lower()
+
+    if live_url and live_url.startswith(("http://", "https://")):
+        base = live_url.rstrip("/")
+        try:
+            r_rob = requests.get(f"{base}/robots.txt", timeout=3.5, headers={"User-Agent": settings.USER_AGENT})
+            if r_rob.status_code == 200 and "text" in r_rob.headers.get("content-type", "").lower() and "<html" not in r_rob.text[:150].lower():
+                robots_found = True
+                robots_blocks_all = _does_robots_block_root(r_rob.text)
+                if "sitemap:" in r_rob.text.lower():
+                    robots_mentions_sitemap = True
+        except requests.RequestException:
+            pass
+
+        try:
+            r_sit = requests.get(f"{base}/sitemap.xml", timeout=3.5, headers={"User-Agent": settings.USER_AGENT})
+            if r_sit.status_code == 200 and ("<urlset" in r_sit.text[:400].lower() or "<sitemapindex" in r_sit.text[:400].lower()):
+                sitemap_found = True
+        except requests.RequestException:
+            pass
+
+    return {
+        "robots_found": robots_found,
+        "robots_blocks_all": robots_blocks_all,
+        "robots_mentions_sitemap": robots_mentions_sitemap,
+        "sitemap_found": sitemap_found,
+    }
+
+
+def _does_robots_block_root(robots_txt: str) -> bool:
+    """Return True if User-agent: * has Disallow: / (blocking search engines)."""
+    current_star = False
+    for raw_line in robots_txt.splitlines():
+        line = raw_line.split("#")[0].strip().lower()
+        if not line:
+            continue
+        if line.startswith("user-agent:"):
+            agent = line.split(":", 1)[1].strip()
+            current_star = agent in {"*", "googlebot"}
+        elif current_star and line.startswith("disallow:"):
+            val = line.split(":", 1)[1].strip()
+            if val == "/":
+                return True
+    return False
 
 
 def audit_web_project(
     local_path: str = "",
     live_url: str = "",
     project_name: str = "",
+    site_profile: str = "portfolio",
 ) -> Dict[str, Any]:
     """
-    Comprehensive 5-Pillar Quality & Security Audit of a Web Project (Local Documents + Live GitHub Pages).
-    Returns pillar scores (0-100), overall score, letter grade, actionable checks, and ready-to-copy fixes.
+    Full 4-Role Sentinel Audit:
+      1. CISO (Cybersecurity, Headers, Secrets, Third-Party Embeds #9)
+      2. DPO & LEGAL (18-Point Compliance: Policies #1-#3/#5, Cookie & Form Consent #4/#6,
+         Data Minimization #7, Analytics Disclosure #8, Business Details #16, Local Law #18)
+      3. UX & A11Y (Alt-Text #10, Contrast #11, Keyboard #12, Clear Buttons #13, Form Health)
+      4. GROWTH & SEO (robots.txt, sitemap.xml, Titles/Metas, Search Console, GA4, Clarity, Meta Pixel)
     """
+    profile = site_profile if site_profile in {"commercial", "portfolio", "academic"} else "portfolio"
     checks: List[Dict[str, Any]] = []
     recommendations: List[Dict[str, str]] = []
 
@@ -520,445 +841,739 @@ def audit_web_project(
         except requests.RequestException:
             live_status_code = 0
 
-    # Parse HTML
-    parser = WebQualityHTMLParser()
+    parser = SentinelFourRoleHTMLParser()
     if html_content:
         try:
             parser.feed(html_content)
         except Exception:
             pass
 
-    spa_hints = _scan_source_seo_a11y_hints(local_path) if local_path and os.path.isdir(local_path) else {
-        "sets_doc_title": False, "has_aria": False, "has_semantic_jsx": False
-    }
+    signals = _scan_project_corpus(local_path, html_content)
+    crawl_info = _probe_robots_and_sitemap(
+        live_url if is_live_online else "",
+        signals["local_robots_txt"],
+        signals["local_has_sitemap"],
+    )
+
+    site_label = project_name or os.path.basename(local_path) or live_url or "Sitio Web"
 
     # =========================================================================
-    # PILLAR 1: SEGURIDAD & SECRETOS (0 - 100)
+    # TÍTULO 1: SENTINEL // CISO (Ciberseguridad, Secretos & Embeds #9)
     # =========================================================================
-    sec_score = 100
-
-    # Local secrets check
+    ciso_score = 100
     secret_findings = []
+
     if local_path and os.path.isdir(local_path):
         raw_secrets = scan_local_secrets(local_path)
-        # Filter out PATH_NOT_FOUND
         secret_findings = [s for s in raw_secrets if s.id != "PATH_NOT_FOUND"]
         if secret_findings:
-            sec_score -= min(55, len(secret_findings) * 25)
+            ciso_score -= min(50, len(secret_findings) * 25)
             checks.append({
-                "pillar": "security",
+                "pillar": "ciso",
                 "status": "fail",
-                "title": f"{len(secret_findings)} posible(s) secreto(s) o .env expuesto(s) en código local",
+                "title": f"{len(secret_findings)} posible(s) credencial(es) o .env sin ignorar en código",
                 "detail": f"Ejemplo: {secret_findings[0].name} en {secret_findings[0].target}",
             })
             recommendations.append({
-                "pillar": "Seguridad",
-                "title": "Eliminar credenciales hardcodeadas y proteger .env",
-                "snippet": "# Añade a .gitignore inmediatamente:\n.env\n.env.local\n.env.*.local\ncredentials.json\n*.pem",
+                "pillar": "CISO // Secretos",
+                "title": "Blindar variables de entorno en .gitignore",
+                "snippet": ".env\n.env.local\n.env.*.local\ncredentials.json\n*.pem",
             })
         else:
             checks.append({
-                "pillar": "security",
+                "pillar": "ciso",
                 "status": "pass",
-                "title": "Código local limpio de API keys y archivos .env expuestos",
-                "detail": "Escaneo estático de patrones AWS, GitHub PAT, Stripe, Google API y claves privadas superado.",
+                "title": "Repositorio libre de API Keys expuestas y archivos .env filtrados",
+                "detail": "Escaneo estático de claves AWS, GitHub PAT, Stripe, Google Cloud y privadas superado.",
             })
 
-    # HTTPS & Security Headers on Live URL
     if is_live_online:
-        is_https = live_url.startswith("https://")
-        if is_https:
+        if live_url.startswith("https://"):
             checks.append({
-                "pillar": "security",
+                "pillar": "ciso",
                 "status": "pass",
-                "title": "Transporte HTTPS activo y certificado TLS válido",
-                "detail": f"Servido de forma cifrada desde {live_url}",
+                "title": "Cifrado HTTPS / TLS activo en producción",
+                "detail": f"Respuesta segura HTTP 200 en {response_ms} ms.",
             })
         else:
-            sec_score -= 30
+            ciso_score -= 30
             checks.append({
-                "pillar": "security",
+                "pillar": "ciso",
                 "status": "fail",
-                "title": "La URL pública no fuerza HTTPS",
-                "detail": "Activa 'Enforce HTTPS' en la configuración de GitHub Pages.",
+                "title": "Tráfico HTTP sin cifrado TLS",
+                "detail": "Fuerza HTTPS en tu proveedor de hosting o GitHub Pages.",
             })
 
         has_hsts = "strict-transport-security" in live_headers
         has_csp = "content-security-policy" in live_headers or 'http-equiv="content-security-policy"' in html_content.lower()
-        if has_hsts:
+        if not has_hsts:
+            ciso_score -= 8
             checks.append({
-                "pillar": "security",
-                "status": "pass",
-                "title": "Cabecera HSTS activa en producción",
-                "detail": live_headers.get("strict-transport-security", ""),
-            })
-        else:
-            sec_score -= 10
-            checks.append({
-                "pillar": "security",
+                "pillar": "ciso",
                 "status": "warn",
-                "title": "Sin cabecera HSTS estricta",
-                "detail": "Recomendado añadir Strict-Transport-Security si usas Cloudflare/Vercel/Nginx.",
+                "title": "Sin cabecera Strict-Transport-Security (HSTS)",
+                "detail": "Añade HSTS en Cloudflare/Nginx para bloquear ataques SSL-Stripping.",
             })
-
         if not has_csp:
-            sec_score -= 12
+            ciso_score -= 12
             checks.append({
-                "pillar": "security",
+                "pillar": "ciso",
                 "status": "warn",
-                "title": "Falta Content-Security-Policy (CSP) en HTML o cabeceras",
-                "detail": "En GitHub Pages puedes inyectar CSP mediante <meta http-equiv=\"Content-Security-Policy\">.",
+                "title": "Falta Content-Security-Policy (CSP)",
+                "detail": "Inyecta CSP en cabeceras o <meta http-equiv=\"Content-Security-Policy\"> contra XSS.",
             })
             recommendations.append({
-                "pillar": "Seguridad",
-                "title": "Inyectar CSP compatible con sitios estáticos / GitHub Pages",
+                "pillar": "CISO // Cabeceras",
+                "title": "Política CSP lista para sitios estáticos / GitHub Pages",
                 "snippet": '<meta http-equiv="Content-Security-Policy" content="default-src \'self\' https: data: blob: \'unsafe-inline\'; object-src \'none\'; base-uri \'self\';">',
             })
         else:
             checks.append({
-                "pillar": "security",
+                "pillar": "ciso",
                 "status": "pass",
-                "title": "Política Content-Security-Policy (CSP) detectada",
-                "detail": "Protección activa frente a inyección de objetos y orígenes no autorizados.",
+                "title": "Content-Security-Policy (CSP) activa",
+                "detail": "Orígenes de scripts y objetos restringidos.",
             })
 
-    # Mixed content & unsafe target="_blank"
-    if parser.http_mixed_links:
-        sec_score -= 15
+    # #9 Third-party embeds check
+    if parser.iframes or parser.external_Embed_domains:
+        domains_str = ", ".join(sorted(parser.external_Embed_domains)[:4]) or "iframes externos"
+        unsandboxed = [f for f in parser.iframes if not f.get("sandbox") and "youtube.com" in f.get("src", "")]
+        if unsandboxed:
+            ciso_score -= 8
+            checks.append({
+                "pillar": "ciso",
+                "status": "warn",
+                "title": f"#9 Third-Party Embeds sin modo privacidad ({domains_str})",
+                "detail": "Usa youtube-nocookie.com, carga diferida (facade) y atributo sandbox en iframes externos.",
+            })
+        else:
+            checks.append({
+                "pillar": "ciso",
+                "status": "pass",
+                "title": f"#9 Recursos de terceros inventariados ({domains_str})",
+                "detail": "Verifica que estén declarados en tu Política de Privacidad.",
+            })
+    else:
         checks.append({
-            "pillar": "security",
-            "status": "fail",
-            "title": f"Contenido mixto HTTP inseguro ({len(parser.http_mixed_links)} recurso/s)",
-            "detail": f"Recurso en texto plano: {parser.http_mixed_links[0][:80]}",
-        })
-    if parser.external_blank_unsafe > 0:
-        sec_score -= 8
-        checks.append({
-            "pillar": "security",
-            "status": "warn",
-            "title": f"{parser.external_blank_unsafe} enlace(s) target=\"_blank\" sin rel=\"noopener noreferrer\"",
-            "detail": "Evita tabnabbing añadiendo rel=\"noopener noreferrer\" a enlaces externos.",
-        })
-
-    sec_score = max(0, min(100, sec_score))
-
-    # =========================================================================
-    # PILLAR 2: SEO & IDENTIDAD SOCIAL (0 - 100)
-    # =========================================================================
-    seo_score = 100
-    title_text = parser.title
-    site_label = project_name or "Tu Proyecto Web"
-
-    if title_text and len(title_text) >= 8 and title_text.lower() not in {"vite + react", "vite + react + ts", "react app", "document"}:
-        checks.append({
-            "pillar": "seo",
+            "pillar": "ciso",
             "status": "pass",
-            "title": f"Título de página descriptivo ({len(title_text)} caracteres)",
-            "detail": f"«{title_text[:80]}»",
+            "title": "#9 Sin iframes ni widgets invasivos de terceros",
+            "detail": "Cero fuga automática de IP hacia embeds externos.",
+        })
+
+    if parser.http_mixed_links:
+        ciso_score -= 15
+        checks.append({
+            "pillar": "ciso",
+            "status": "fail",
+            "title": f"Contenido mixto HTTP detectado ({len(parser.http_mixed_links)} recurso/s)",
+            "detail": parser.http_mixed_links[0][:80],
+        })
+
+    if parser.external_blank_unsafe > 0:
+        ciso_score -= 6
+        checks.append({
+            "pillar": "ciso",
+            "status": "warn",
+            "title": f"{parser.external_blank_unsafe} enlace(s) target=\"_blank\" sin rel=\"noopener\"",
+            "detail": "Añade rel=\"noopener noreferrer\" para prevenir reverse tabnabbing.",
+        })
+
+    ciso_score = max(0, min(100, ciso_score))
+
+    # =========================================================================
+    # TÍTULO 2: SENTINEL // DPO & LEGAL (Imagen #1–#8 y #14–#18)
+    # =========================================================================
+    dpo_score = 100
+    any_tracker_installed = (
+        signals["has_ga4"] or signals["has_gtm"] or signals["has_clarity"] or signals["has_meta_pixel"]
+    )
+
+    # #1 Privacy Policy
+    if signals["has_privacy_policy"]:
+        checks.append({
+            "pillar": "dpo_legal",
+            "status": "pass",
+            "title": "#1 Política de Privacidad detectada",
+            "detail": "Enlace o sección de privacidad localizada en el proyecto.",
         })
     else:
-        seo_score -= 25
-        bad_reason = "Usa el título genérico de plantilla Vite/React" if title_text else "No tiene etiqueta <title>"
+        penalty = 22 if (profile == "commercial" or any_tracker_installed or parser.forms) else 12
+        dpo_score -= penalty
         checks.append({
-            "pillar": "seo",
+            "pillar": "dpo_legal",
+            "status": "fail" if penalty >= 20 else "warn",
+            "title": "#1 Falta Política de Privacidad visible",
+            "detail": "Obligatoria bajo RGPD/LOPDGDD/Ley 19.628 especialmente si usas analítica o formularios.",
+        })
+
+    # #2 Terms & Conditions
+    if signals["has_terms"]:
+        checks.append({
+            "pillar": "dpo_legal",
+            "status": "pass",
+            "title": "#2 Términos y Condiciones presentes",
+            "detail": "Reglas de uso y limitación de responsabilidad declaradas.",
+        })
+    elif profile == "commercial":
+        dpo_score -= 15
+        checks.append({
+            "pillar": "dpo_legal",
             "status": "fail",
-            "title": "Título <title> ausente o genérico de plantilla",
-            "detail": f"{bad_reason} (actual: «{title_text or 'vacío'}»).",
+            "title": "#2 Faltan Términos y Condiciones del servicio",
+            "detail": "Indispensable en webs comerciales/agencias para delimitar alcance y propiedad intelectual.",
+        })
+    else:
+        dpo_score -= 5
+        checks.append({
+            "pillar": "dpo_legal",
+            "status": "warn",
+            "title": "#2 Sin enlace explícito a Términos de Uso / Licencia",
+            "detail": "Recomendado indicar licencia de contenidos o aviso legal en el pie de página.",
+        })
+
+    # #3 Cookie Policy & #4 Cookie Consent & #8 Analytics Disclosure (Cross-Role Intelligence!)
+    if any_tracker_installed:
+        active_names = [
+            name for flag, name in [
+                (signals["has_ga4"], "GA4"),
+                (signals["has_gtm"], "GTM"),
+                (signals["has_clarity"], "Microsoft Clarity"),
+                (signals["has_meta_pixel"], "Meta Pixel"),
+            ] if flag
+        ]
+        if signals["has_cookie_consent"] and signals["has_cookie_policy"]:
+            checks.append({
+                "pillar": "dpo_legal",
+                "status": "pass",
+                "title": f"#3/#4/#8 Trackers ({', '.join(active_names)}) respaldados con Consentimiento y Política de Cookies",
+                "detail": "Cumplimiento alineado entre analítica activa y banner RGPD.",
+            })
+        else:
+            dpo_score -= 28
+            checks.append({
+                "pillar": "dpo_legal",
+                "status": "fail",
+                "title": f"#3/#4/#8 Riesgo RGPD: {', '.join(active_names)} activo(s) SIN Banner de Consentimiento ni Política de Cookies",
+                "detail": "Clarity, GA4 y Meta Pixel no pueden ejecutarse en UE sin consentimiento previo (opt-in).",
+            })
+            recommendations.append({
+                "pillar": "DPO & Legal // Cookies",
+                "title": "Bloquear ejecución de GA4 / Clarity / Pixel hasta aceptar el Banner de Cookies",
+                "snippet": "<!-- Carga condicional tras opt-in del usuario -->\n<footer class=\"legal-links\">\n  <a href=\"/privacidad\">Política de Privacidad</a> · <a href=\"/cookies\">Política de Cookies</a> · <a href=\"/terminos\">Términos</a>\n</footer>",
+            })
+    else:
+        checks.append({
+            "pillar": "dpo_legal",
+            "status": "pass",
+            "title": "#3/#4/#8 Arquitectura Zero-Tracker (Sin cookies de rastreo invasivas)",
+            "detail": "Al no inyectar Clarity/Pixel/GA4 de terceros, no requieres banner molesto de cookies publicitarias.",
+        })
+
+    # #5 Refund Policy
+    if profile == "commercial":
+        if signals["has_refund_policy"]:
+            checks.append({
+                "pillar": "dpo_legal",
+                "status": "pass",
+                "title": "#5 Política de Reembolsos / Desistimiento declarada",
+                "detail": "Cubre derecho de desistimiento de 14 días (UE) / garantías comerciales.",
+            })
+        else:
+            dpo_score -= 12
+            checks.append({
+                "pillar": "dpo_legal",
+                "status": "warn",
+                "title": "#5 Sin Política de Reembolsos / Cancelación visible",
+                "detail": "Si vendes servicios, cursos o productos, especifica condiciones de devolución/cancelación.",
+            })
+    else:
+        checks.append({
+            "pillar": "dpo_legal",
+            "status": "pass",
+            "title": f"#5 Política de Reembolsos (Exenta para perfil {profile})",
+            "detail": "No aplica cobro directo en este tipo de sitio.",
+        })
+
+    # #6 Form Consent & #7 Only Necessary Data (Data Minimization)
+    all_excessive = [f for form in parser.forms for f in form.get("excessive_fields", [])]
+    if parser.forms or signals["has_spa_forms"]:
+        has_consent_chk = any(form.get("has_checkbox") for form in parser.forms) or ("checkbox" in html_content.lower() and signals["has_privacy_policy"])
+        if has_consent_chk:
+            checks.append({
+                "pillar": "dpo_legal",
+                "status": "pass",
+                "title": "#6 Consentimiento explícito en formulario verificado",
+                "detail": "Casilla de aceptación / aviso de tratamiento detectado.",
+            })
+        else:
+            dpo_score -= 10
+            checks.append({
+                "pillar": "dpo_legal",
+                "status": "warn",
+                "title": "#6 Formulario sin casilla explícita de consentimiento de privacidad",
+                "detail": "Añade un checkbox desmarcado por defecto: «He leído y acepto la Política de Privacidad».",
+            })
+
+        if all_excessive:
+            dpo_score -= 15
+            checks.append({
+                "pillar": "dpo_legal",
+                "status": "fail",
+                "title": f"#7 Exceso de datos personales solicitados ({', '.join(all_excessive[:2])})",
+                "detail": "Principio de minimización RGPD Art. 5.1.c: pide solo los campos estrictamente necesarios.",
+            })
+        else:
+            checks.append({
+                "pillar": "dpo_legal",
+                "status": "pass",
+                "title": "#7 Minimización de datos cumplida (Solo datos necesarios)",
+                "detail": "No se detectan campos intrusivos (DNI/RUT/Pasaporte/Fecha nacimiento) en formularios.",
+            })
+
+    # #16 Business Details / Impressum & #18 Applicable Local Laws
+    if signals["has_business_details"] or parser.has_mailto_or_tel or parser.has_address_tag:
+        checks.append({
+            "pillar": "dpo_legal",
+            "status": "pass",
+            "title": "#16 Datos de identidad / contacto del responsable presentes",
+            "detail": "Identificación o vía de contacto directo localizada.",
+        })
+    else:
+        dpo_score -= 12
+        checks.append({
+            "pillar": "dpo_legal",
+            "status": "warn",
+            "title": "#16 Faltan datos claros del titular / negocio (Impressum / Contacto)",
+            "detail": "En Alemania (§ 5 DDG Impressum) y España (LSSI) es obligatorio identificar al responsable y email.",
+        })
+
+    if signals["has_local_law_ref"]:
+        checks.append({
+            "pillar": "dpo_legal",
+            "status": "pass",
+            "title": "#18 Marco legal local referenciado (RGPD / LOPDGDD / DDG / Ley local)",
+            "detail": "Normativa aplicable mencionada en textos legales.",
+        })
+    else:
+        dpo_score -= 6
+        checks.append({
+            "pillar": "dpo_legal",
+            "status": "warn",
+            "title": "#18 Especificar jurisdicción y ley local aplicable (+ #14/#15/#17 revisión humana)",
+            "detail": "Indica ley aplicable (ej. RGPD UE / Alemania Impressum / Chile Ley 21.719) y verifica copyright de imágenes.",
+        })
+
+    dpo_score = max(0, min(100, dpo_score))
+
+    # =========================================================================
+    # TÍTULO 3: SENTINEL // UX & A11Y (Imagen #10–#13 + Testeo de Formulario)
+    # =========================================================================
+    ux_score = 100
+
+    # #10 Alt-text + lang + viewport
+    if parser.img_missing_alt > 0:
+        ux_score -= min(22, parser.img_missing_alt * 6)
+        checks.append({
+            "pillar": "ux_a11y",
+            "status": "fail" if parser.img_missing_alt >= 3 else "warn",
+            "title": f"#10 Alt-text ausente en {parser.img_missing_alt} de {parser.img_total} imagen(es)",
+            "detail": "Añade descripciones alt para lectores de pantalla y posicionamiento en Google Imágenes.",
+        })
+    else:
+        checks.append({
+            "pillar": "ux_a11y",
+            "status": "pass",
+            "title": f"#10 Alt-text correcto en imágenes ({parser.img_total} analizadas)",
+            "detail": "Todas las etiquetas <img> incluyen atributo alt.",
+        })
+
+    if not parser.html_lang:
+        ux_score -= 15
+        checks.append({
+            "pillar": "ux_a11y",
+            "status": "fail",
+            "title": "Falta idioma en <html lang=\"es\">",
+            "detail": "Afecta lectores de pantalla WCAG 3.1.1 y pronunciación.",
+        })
+
+    if not (parser.meta_viewport and "width=device-width" in parser.meta_viewport.replace(" ", "").lower()):
+        ux_score -= 25
+        checks.append({
+            "pillar": "ux_a11y",
+            "status": "fail",
+            "title": "Falta <meta name=\"viewport\"> adaptable a móviles",
+            "detail": "Diseño roto o ilegible en smartphones.",
+        })
+
+    # #11 Color contrast
+    low_contrast_inline = bool(re.search(r"color:\s*#(?:ccc|ddd|eee|999)\b", parser.inline_css.lower()))
+    if low_contrast_inline:
+        ux_score -= 12
+        checks.append({
+            "pillar": "ux_a11y",
+            "status": "warn",
+            "title": "#11 Posible bajo contraste tipográfico detectado en estilos",
+            "detail": "Asegura ratio mínimo WCAG AA 4.5:1 en texto normal y 3:1 en titulares.",
+        })
+    else:
+        checks.append({
+            "pillar": "ux_a11y",
+            "status": "pass",
+            "title": "#11 Sin antipatrones severos de contraste en hojas de estilo",
+            "detail": "Verifica siempre botones principales con ratio ≥ 4.5:1.",
+        })
+
+    # #12 Keyboard friendly
+    has_landmarks = bool(parser.semantic_tags) or signals["has_semantic_jsx"]
+    if signals["removes_outline_badly"] or parser.positive_tabindex_count > 0 or parser.clickable_div_without_a11y > 0:
+        ux_score -= 15
+        checks.append({
+            "pillar": "ux_a11y",
+            "status": "warn",
+            "title": "#12 Fricción en navegación por teclado (Tab / Focus)",
+            "detail": "Evita outline:none sin :focus-visible, tabindex > 0 o <div onClick> sin role=\"button\".",
+        })
+    elif has_landmarks:
+        checks.append({
+            "pillar": "ux_a11y",
+            "status": "pass",
+            "title": "#12 Estructura amigable para teclado y regiones semánticas",
+            "detail": "Regiones HTML5 (<header>, <main>, <nav>) activas y foco preservado.",
+        })
+    else:
+        ux_score -= 10
+        checks.append({
+            "pillar": "ux_a11y",
+            "status": "warn",
+            "title": "#12 Añadir etiquetas semánticas (<main>, <nav>) y estilos :focus-visible",
+            "detail": "Facilita recorrer toda la web usando solo la tecla Tab.",
+        })
+
+    # #13 Clear buttons
+    if parser.empty_buttons > 0 or parser.vague_ctas > 0:
+        ux_score -= min(18, (parser.empty_buttons + parser.vague_ctas) * 6)
+        checks.append({
+            "pillar": "ux_a11y",
+            "status": "warn",
+            "title": f"#13 Botones/CTAs ambiguos o sin etiqueta ({parser.empty_buttons} mudos, {parser.vague_ctas} vagos)",
+            "detail": "Sustituye «Click aquí» por verbos claros («Descargar Dossier») y pon aria-label en botones con icono.",
+        })
+    else:
+        checks.append({
+            "pillar": "ux_a11y",
+            "status": "pass",
+            "title": "#13 Botones y llamadas a la acción (CTAs) claros y accesibles",
+            "detail": "Sin botones mudos ni enlaces genéricos ambiguos.",
+        })
+
+    # Form functional health ("Testear el formulario")
+    if parser.forms:
+        dead_forms = [
+            f for f in parser.forms
+            if (f["action"] in {"", "#"} and not f["has_onsubmit_attr"] and not signals["has_js_form_handler"])
+        ]
+        if dead_forms:
+            ux_score -= 20
+            checks.append({
+                "pillar": "ux_a11y",
+                "status": "fail",
+                "title": f"Formulario roto o sin destino detectado ({len(dead_forms)} de {len(parser.forms)})",
+                "detail": "El <form> tiene action vacío/'#' y no muestra handler JS ni integración (Formspree/Web3Forms/API).",
+            })
+        else:
+            checks.append({
+                "pillar": "ux_a11y",
+                "status": "pass",
+                "title": f"Formulario(s) conectado(s) a acción/handler ({len(parser.forms)} detectado/s)",
+                "detail": "Recuerda realizar un envío de prueba real en el Checklist de Lanzamiento.",
+            })
+    elif signals["has_spa_forms"]:
+        checks.append({
+            "pillar": "ux_a11y",
+            "status": "pass",
+            "title": "Formulario interactivo SPA detectado en componentes",
+            "detail": "Handler de envío localizado en código fuente; haz 1 envío real de prueba post-deploy.",
+        })
+
+    ux_score = max(0, min(100, ux_score))
+
+    # =========================================================================
+    # TÍTULO 4: SENTINEL // GROWTH & SEO (Search Console, GA4, Clarity, Pixel, Robots, Sitemap)
+    # =========================================================================
+    growth_score = 100
+    title_text = parser.title
+
+    # 1. robots.txt & meta noindex
+    if "noindex" in parser.meta_robots or crawl_info["robots_blocks_all"]:
+        growth_score -= 40
+        checks.append({
+            "pillar": "growth_seo",
+            "status": "fail",
+            "title": "¡ALERTA CRÍTICA! Sitio bloqueado para Google (robots.txt Disallow: / o meta noindex)",
+            "detail": "Google jamás indexará tu web mientras exista este bloqueo.",
+        })
+        recommendations.append({
+            "pillar": "Growth & SEO // Robots",
+            "title": "Archivo public/robots.txt limpio que permite indexación completa",
+            "snippet": f"User-agent: *\nAllow: /\n\nSitemap: {(live_url.rstrip('/') if live_url else 'https://tudominio.dev')}/sitemap.xml",
+        })
+    elif crawl_info["robots_found"]:
+        checks.append({
+            "pillar": "growth_seo",
+            "status": "pass",
+            "title": "Archivo robots.txt presente y abierto a Googlebot",
+            "detail": "Sin directivas Disallow: / que bloqueen el rastreo.",
+        })
+    else:
+        growth_score -= 8
+        checks.append({
+            "pillar": "growth_seo",
+            "status": "warn",
+            "title": "No se encontró /robots.txt explícito",
+            "detail": "Google puede rastrearla igual, pero conviene añadir public/robots.txt apuntando a tu sitemap.xml.",
+        })
+
+    # 2. sitemap.xml
+    if crawl_info["sitemap_found"]:
+        checks.append({
+            "pillar": "growth_seo",
+            "status": "pass",
+            "title": "Mapa del sitio /sitemap.xml activo",
+            "detail": "Listo para enviar en Google Search Console.",
+        })
+    else:
+        growth_score -= 14
+        checks.append({
+            "pillar": "growth_seo",
+            "status": "warn",
+            "title": "Falta /sitemap.xml para indexar las páginas importantes",
+            "detail": "Crea public/sitemap.xml y súbelo en Google Search Console → Sitemaps.",
+        })
+        base_u = (live_url or "https://tudominio.dev").rstrip("/")
+        recommendations.append({
+            "pillar": "Growth & SEO // Sitemap",
+            "title": "Plantilla public/sitemap.xml lista para Search Console",
+            "snippet": f'<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n  <url>\n    <loc>{base_u}/</loc>\n    <priority>1.0</priority>\n  </url>\n</urlset>',
+        })
+
+    # 3. Title & Meta Description & OpenGraph
+    if title_text and len(title_text) >= 8 and title_text.lower() not in {"vite + react", "vite + react + ts", "react app", "document"}:
+        checks.append({
+            "pillar": "growth_seo",
+            "status": "pass",
+            "title": f"Título SEO optimizado ({len(title_text)} caracteres)",
+            "detail": f"«{title_text[:85]}»",
+        })
+    else:
+        growth_score -= 20
+        checks.append({
+            "pillar": "growth_seo",
+            "status": "fail",
+            "title": "Falta <title> único o conserva el texto de plantilla Vite/React",
+            "detail": f"Actual: «{title_text or 'vacío'}».",
         })
 
     if parser.meta_description and len(parser.meta_description) >= 30:
         checks.append({
-            "pillar": "seo",
+            "pillar": "growth_seo",
             "status": "pass",
-            "title": f"Meta description configurada ({len(parser.meta_description)} caracteres)",
-            "detail": f"«{parser.meta_description[:100]}…»" if len(parser.meta_description) > 100 else f"«{parser.meta_description}»",
+            "title": f"Metadescripción configurada ({len(parser.meta_description)} caracteres)",
+            "detail": f"«{parser.meta_description[:95]}»",
         })
     else:
-        seo_score -= 25
+        growth_score -= 18
         checks.append({
-            "pillar": "seo",
+            "pillar": "growth_seo",
             "status": "fail",
-            "title": "Falta <meta name=\"description\"> para buscadores",
-            "detail": "Google y DuckDuckGo no tendrán resumen claro al indexar tu web.",
+            "title": "Falta <meta name=\"description\"> persuasiva",
+            "detail": "Imprescindible para mejorar el CTR en resultados de Google.",
         })
 
     has_og = "og:title" in parser.og_tags and ("og:description" in parser.og_tags or "og:image" in parser.og_tags)
-    if has_og:
+    if not has_og:
+        growth_score -= 10
         checks.append({
-            "pillar": "seo",
+            "pillar": "growth_seo",
+            "status": "warn",
+            "title": "Sin tarjetas OpenGraph completas (og:title, og:description, og:image)",
+            "detail": "Mejora cómo luce el enlace al compartirlo en WhatsApp, LinkedIn y X.",
+        })
+
+    # 4. Google Search Console, GA4, Microsoft Clarity & Meta Pixel
+    gsc_ok = bool(parser.google_site_verification or signals["has_gsc_meta"])
+    if gsc_ok:
+        checks.append({
+            "pillar": "growth_seo",
             "status": "pass",
-            "title": f"Tarjetas sociales OpenGraph activas ({len(parser.og_tags)} etiquetas og:*)",
-            "detail": "Vista previa enriquecida lista para WhatsApp, LinkedIn y X.",
+            "title": "Etiqueta de verificación de Google Search Console detectada",
+            "detail": "Propiedad vinculada en código HTML.",
         })
     else:
-        seo_score -= 20
+        growth_score -= 6
         checks.append({
-            "pillar": "seo",
+            "pillar": "growth_seo",
             "status": "warn",
-            "title": "Sin etiquetas OpenGraph (og:title, og:description, og:image)",
-            "detail": "Al compartir el link por WhatsApp, LinkedIn o X aparecerá sin tarjeta visual.",
+            "title": "Sin meta google-site-verification (verifica si la validaste por DNS)",
+            "detail": "Conecta el sitio en Search Console, envía el sitemap y pide indexación de tus páginas clave.",
         })
 
-    if parser.has_favicon:
+    # Analytics (GA4 / GTM) & Clarity & Meta Pixel scored contextually by profile
+    if signals["has_ga4"] or signals["has_gtm"]:
         checks.append({
-            "pillar": "seo",
+            "pillar": "growth_seo",
             "status": "pass",
-            "title": "Favicon personalizado vinculado en <head>",
-            "detail": "Identidad visual presente en pestañas del navegador.",
+            "title": "Google Analytics (GA4 / GTM) conectado",
+            "detail": "Medición de tráfico y eventos activa.",
         })
-    else:
-        seo_score -= 15
+    elif profile in {"commercial", "portfolio"}:
+        growth_score -= 8
         checks.append({
-            "pillar": "seo",
+            "pillar": "growth_seo",
             "status": "warn",
-            "title": "Sin <link rel=\"icon\"> explícito",
-            "detail": "El navegador mostrará un icono vacío (404 en /favicon.ico).",
+            "title": "Google Analytics 4 no detectado en código",
+            "detail": "Conecta GA4 (G-XXXXXXXX) si deseas medir visitas, embudos y conversiones.",
         })
 
-    if not parser.has_canonical:
-        seo_score -= 5
-
-    if seo_score < 85:
-        canon_url = live_url or f"https://tudominio.dev/{site_label}/"
-        recommendations.append({
-            "pillar": "SEO & Social",
-            "title": f"Bloque <head> profesional listo para {site_label}",
-            "snippet": (
-                f'<title>{site_label} — Plataforma Interactiva</title>\n'
-                f'<meta name="description" content="Explora {site_label}: plataforma web interactiva." />\n'
-                f'<link rel="canonical" href="{canon_url}" />\n'
-                f'<meta property="og:type" content="website" />\n'
-                f'<meta property="og:title" content="{site_label}" />\n'
-                f'<meta property="og:description" content="Explora {site_label}: plataforma web interactiva." />\n'
-                f'<meta property="og:url" content="{canon_url}" />\n'
-                f'<meta name="twitter:card" content="summary_large_image" />'
-            ),
-        })
-
-    seo_score = max(0, min(100, seo_score))
-
-    # =========================================================================
-    # PILLAR 3: ACCESIBILIDAD & UX MOBILE (0 - 100)
-    # =========================================================================
-    a11y_score = 100
-
-    if parser.html_lang:
+    if signals["has_clarity"]:
         checks.append({
-            "pillar": "a11y",
+            "pillar": "growth_seo",
             "status": "pass",
-            "title": f"Idioma del documento declarado (<html lang=\"{parser.html_lang}\">)",
-            "detail": "Lectores de pantalla y traductores automáticos detectan el idioma correctamente.",
+            "title": "Microsoft Clarity activo (Mapas de calor y grabaciones de sesión)",
+            "detail": "Telemetría visual UX conectada.",
         })
-    else:
-        a11y_score -= 20
+    elif profile in {"commercial", "portfolio"}:
+        growth_score -= 6
         checks.append({
-            "pillar": "a11y",
-            "status": "fail",
-            "title": "Etiqueta <html> sin atributo lang=\"es\" / \"en\"",
-            "detail": "Penaliza accesibilidad WCAG 3.1.1 y pronunciación en lectores de voz.",
-        })
-
-    if parser.meta_viewport and "width=device-width" in parser.meta_viewport.replace(" ", "").lower():
-        checks.append({
-            "pillar": "a11y",
-            "status": "pass",
-            "title": "Diseño adaptable Mobile Viewport activo",
-            "detail": parser.meta_viewport,
-        })
-    else:
-        a11y_score -= 30
-        checks.append({
-            "pillar": "a11y",
-            "status": "fail",
-            "title": "Falta <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">",
-            "detail": "La web se verá diminuta o rota en teléfonos móviles.",
-        })
-
-    if not parser.meta_charset:
-        a11y_score -= 10
-        checks.append({
-            "pillar": "a11y",
+            "pillar": "growth_seo",
             "status": "warn",
-            "title": "Falta <meta charset=\"UTF-8\"> explícito",
-            "detail": "Tildes y eñes pueden romperse en ciertos navegadores.",
+            "title": "Microsoft Clarity no conectado",
+            "detail": "Ideal para ver mapas de calor de clics, scroll y grabaciones reales de usuarios gratis.",
         })
 
-    if parser.img_missing_alt > 0:
-        a11y_score -= min(20, parser.img_missing_alt * 5)
-        checks.append({
-            "pillar": "a11y",
-            "status": "warn",
-            "title": f"{parser.img_missing_alt} de {parser.img_total} imagen(es) en HTML sin atributo alt",
-            "detail": "Añade alt descriptivo (o alt=\"\" si es decorativa) para accesibilidad.",
-        })
-
-    has_semantics = bool(parser.semantic_tags) or spa_hints["has_semantic_jsx"]
-    if has_semantics:
-        checks.append({
-            "pillar": "a11y",
-            "status": "pass",
-            "title": "Estructura semántica HTML5 detectada",
-            "detail": "Uso correcto de regiones navegables (<header>, <main>, <nav>, <section>).",
-        })
-    else:
-        a11y_score -= 15
-        checks.append({
-            "pillar": "a11y",
-            "status": "warn",
-            "title": "Poca estructura semántica (<main>, <nav>, <header>)",
-            "detail": "Usa etiquetas HTML5 semánticas en lugar de solo <div> para mejorar UX y SEO.",
-        })
-
-    a11y_score = max(0, min(100, a11y_score))
-
-    # =========================================================================
-    # PILLAR 4: RENDIMIENTO & ARQUITECTURA DE ASSETS (0 - 100)
-    # =========================================================================
-    perf_score = 100
-
-    if is_live_online:
-        if response_ms <= 600:
+    if profile == "commercial":
+        if signals["has_meta_pixel"]:
             checks.append({
-                "pillar": "performance",
+                "pillar": "growth_seo",
                 "status": "pass",
-                "title": f"Respuesta rápida del servidor ({response_ms} ms · {live_size_kb} KB HTML)",
-                "detail": "TTFB excelente desde CDN / GitHub Pages.",
-            })
-        elif response_ms <= 1600:
-            perf_score -= 10
-            checks.append({
-                "pillar": "performance",
-                "status": "warn",
-                "title": f"Tiempo de respuesta moderado ({response_ms} ms)",
-                "detail": f"Peso del documento inicial: {live_size_kb} KB.",
+                "title": "Meta Pixel detectado para campañas y retargeting",
+                "detail": "Asegúrate de dispararlo únicamente tras aceptar cookies.",
             })
         else:
-            perf_score -= 25
+            growth_score -= 6
             checks.append({
-                "pillar": "performance",
-                "status": "fail",
-                "title": f"Respuesta lenta ({response_ms} ms)",
-                "detail": "Revisa redirecciones o tamaño del HTML inicial.",
+                "pillar": "growth_seo",
+                "status": "warn",
+                "title": "Meta Pixel no instalado (Opcional salvo campañas de Ads)",
+                "detail": "Instálalo si vas a correr anuncios de conversión en Instagram / Facebook.",
             })
-
-    html_kb = round(len(html_content.encode("utf-8")) / 1024, 1) if html_content else 0.0
-    if html_kb > 250:
-        perf_score -= 20
+    elif signals["has_meta_pixel"]:
         checks.append({
-            "pillar": "performance",
+            "pillar": "growth_seo",
             "status": "warn",
-            "title": f"Archivo HTML monolítico pesado ({html_kb} KB)",
-            "detail": "Considera extraer estilos/datos JSON grandes a archivos separados con caché.",
+            "title": "Meta Pixel activo en web no comercial",
+            "detail": "Evalúa si realmente necesitas enviar telemetría a Meta en este proyecto.",
         })
 
+    # Heavy local assets & live deploy status
     large_assets = _find_large_assets(local_path) if local_path else []
+    perf_score = 100
     if large_assets:
         perf_score -= min(30, len(large_assets) * 10)
-        top_examples = ", ".join(f"{name} ({mb} MB)" for name, mb in large_assets[:3])
+        growth_score -= 6
+        top_ex = ", ".join(f"{n} ({m} MB)" for n, m in large_assets[:2])
         checks.append({
-            "pillar": "performance",
+            "pillar": "growth_seo",
             "status": "warn",
-            "title": f"{len(large_assets)} archivo(s) multimedia pesado(s) sin comprimir (>2.5 MB)",
-            "detail": f"Detectados: {top_examples}. Convierte imágenes a WebP/AVIF para carga instantánea.",
-        })
-        recommendations.append({
-            "pillar": "Rendimiento",
-            "title": "Comprimir imágenes pesadas a WebP manteniendo calidad visual",
-            "snippet": "# En macOS / terminal con cwebp o sips:\nfor f in public/**/*.{png,jpg}; do cwebp -q 82 \"$f\" -o \"${f%.*}.webp\"; done",
-        })
-    elif local_path and os.path.isdir(local_path):
-        checks.append({
-            "pillar": "performance",
-            "status": "pass",
-            "title": "Assets locales ligeros (<2.5 MB por archivo)",
-            "detail": "No se detectaron imágenes o vídeos gigantes bloqueando la descarga.",
+            "title": f"{len(large_assets)} archivo(s) pesado(s) (>2.5 MB) penalizan Core Web Vitals",
+            "detail": f"Comprime a WebP: {top_ex}.",
         })
 
-    perf_score = max(0, min(100, perf_score))
-
-    # =========================================================================
-    # PILLAR 5: DESPLIEGUE & HIGIENE DE REPOSITORIO (0 - 100)
-    # =========================================================================
     dep_score = 100
-
     if live_url:
-        if is_live_online:
+        if not is_live_online:
+            dep_score = 45
+            growth_score -= 15
             checks.append({
-                "pillar": "deploy",
-                "status": "pass",
-                "title": f"Producción Online (HTTP 200 OK en {response_ms} ms)",
-                "detail": live_url,
-            })
-        else:
-            dep_score -= 45
-            status_txt = f"HTTP {live_status_code}" if live_status_code else "Sin respuesta / 404"
-            checks.append({
-                "pillar": "deploy",
+                "pillar": "growth_seo",
                 "status": "fail",
-                "title": f"URL pública no disponible ({status_txt})",
-                "detail": f"{live_url} no carga en vivo. Verifica Settings → Pages en GitHub.",
+                "title": f"URL pública sin respuesta HTTP 200 ({live_status_code or 'Offline / 404'})",
+                "detail": f"Revisa el despliegue de GitHub Pages en {live_url}.",
             })
     else:
-        dep_score -= 25
-        checks.append({
-            "pillar": "deploy",
-            "status": "warn",
-            "title": "Proyecto solo local (sin URL de GitHub Pages publicada)",
-            "detail": "Publica en GitHub Pages o Vercel para compartir la web online.",
-        })
+        dep_score = 60
 
-    if local_path and os.path.isdir(local_path):
-        has_gitignore = os.path.isfile(os.path.join(local_path, ".gitignore"))
-        if has_gitignore:
-            checks.append({
-                "pillar": "deploy",
-                "status": "pass",
-                "title": "Archivo .gitignore presente en el proyecto",
-                "detail": "Previene subir node_modules, .venv o artefactos temporales.",
-            })
-        else:
-            dep_score -= 15
-            checks.append({
-                "pillar": "deploy",
-                "status": "warn",
-                "title": "Falta archivo .gitignore en la raíz local",
-                "detail": "Riesgo de subir archivos basura o .DS_Store al repositorio.",
-            })
+    growth_score = max(0, min(100, growth_score))
 
-        has_readme = os.path.isfile(os.path.join(local_path, "README.md"))
-        if not has_readme:
-            dep_score -= 10
-            checks.append({
-                "pillar": "deploy",
-                "status": "warn",
-                "title": "Sin documentación README.md",
-                "detail": "Añade un README con descripción, capturas y cómo levantar la web.",
-            })
-
-    dep_score = max(0, min(100, dep_score))
-
-    # Weighted Overall Quality Score ("¿Qué tan buena es esta web?")
+    # Overall weighted score across Sentinel's 4 Titles
     overall = int(round(
-        sec_score * 0.25
-        + seo_score * 0.20
-        + a11y_score * 0.20
-        + perf_score * 0.15
-        + dep_score * 0.20
+        ciso_score * 0.28
+        + dpo_score * 0.24
+        + ux_score * 0.24
+        + growth_score * 0.24
     ))
 
     if overall >= 90:
-        grade, verdict = "A+", "Excelente — Lista para Producción"
+        grade, verdict = "A+", "Excelente — Blindada, Legal, Accesible y Lista para Escalar"
     elif overall >= 80:
-        grade, verdict = "A", "Muy Buena — Sólida y Bien Construida"
+        grade, verdict = "A", "Muy Buena — Base Sólida (Pulir detalles de lanzamiento)"
     elif overall >= 70:
-        grade, verdict = "B", "Buena — Pulir detalles de SEO/Cabeceras"
+        grade, verdict = "B", "Buena — Completar Políticas / Sensores SEO antes de tráfico masivo"
     elif overall >= 55:
-        grade, verdict = "C", "Mejorable — Requiere ajustes antes de compartir"
+        grade, verdict = "C", "Mejorable — Brechas de SEO, Legal o Seguridad pendientes"
     else:
-        grade, verdict = "D", "Atención Requerida — Fallos críticos o caída"
+        grade, verdict = "D", "Crítica — Bloqueo de indexación, caída o riesgo severo"
+
+    # Manual / External Launch & Integrity Checklist items tailored to the site
+    manual_checklist = [
+        {
+            "id": "gsc_submit",
+            "role": "GROWTH & SEO",
+            "title": "Propiedad verificada y enviada en Google Search Console",
+            "hint": "Abre search.google.com/search-console y añade el dominio o prefijo URL.",
+            "auto_hint": gsc_ok,
+        },
+        {
+            "id": "gsc_sitemap_index",
+            "role": "GROWTH & SEO",
+            "title": "Sitemap.xml enviado y solicitada indexación de las páginas más importantes",
+            "hint": "Usa «Inspección de URLs → Solicitar indexación» en tus rutas clave.",
+            "auto_hint": crawl_info["sitemap_found"],
+        },
+        {
+            "id": "form_e2e_test",
+            "role": "UX & A11Y",
+            "title": "Formulario testeado con un envío real hasta recibir el mensaje en tu correo/CRM",
+            "hint": "Rellena tu propio formulario en producción y comprueba que no caiga en spam.",
+            "auto_hint": False,
+        },
+        {
+            "id": "clarity_ga4_live",
+            "role": "GROWTH & SEO",
+            "title": "Panel de Google Analytics 4 y Microsoft Clarity recibiendo sesiones en tiempo real",
+            "hint": "Verifica en clarity.microsoft.com mapas de calor y grabaciones sin grabar inputs sensibles.",
+            "auto_hint": signals["has_ga4"] and signals["has_clarity"],
+        },
+        {
+            "id": "honest_claims_reviews",
+            "role": "DPO & LEGAL",
+            "title": "#14 y #15: Sin reseñas ficticias ni afirmaciones/promesas sin respaldo verificable",
+            "hint": "La normativa europea (Directiva Omnibus) y FTC sancionan testimonios inventados.",
+            "auto_hint": False,
+        },
+        {
+            "id": "image_copyright",
+            "role": "DPO & LEGAL",
+            "title": "#17 Derechos de autor y licencias verificadas en todas las fotos, iconos y fuentes",
+            "hint": "Usa activos propios, licencias comerciales válidas o dominio público / Unsplash / Lucide.",
+            "auto_hint": False,
+        },
+    ]
 
     return {
-        "project_name": project_name or os.path.basename(local_path) or live_url,
+        "project_name": site_label,
+        "site_profile": profile,
         "local_path": local_path,
         "live_url": live_url,
         "html_analyzed": html_source_label,
@@ -968,12 +1583,31 @@ def audit_web_project(
         "overall_score": overall,
         "grade": grade,
         "verdict": verdict,
+        "roles": {
+            "ciso": ciso_score,
+            "dpo_legal": dpo_score,
+            "ux_a11y": ux_score,
+            "growth_seo": growth_score,
+        },
+        # Backwards-compatible pillar keys
         "pillars": {
-            "security": sec_score,
-            "seo": seo_score,
-            "accessibility": a11y_score,
+            "security": ciso_score,
+            "seo": growth_score,
+            "accessibility": ux_score,
             "performance": perf_score,
             "deploy": dep_score,
+        },
+        "sensors": {
+            "robots_ok": not crawl_info["robots_blocks_all"] and "noindex" not in parser.meta_robots,
+            "robots_found": crawl_info["robots_found"],
+            "sitemap_found": crawl_info["sitemap_found"],
+            "gsc_verified": gsc_ok,
+            "ga4_connected": signals["has_ga4"] or signals["has_gtm"],
+            "clarity_connected": signals["has_clarity"],
+            "meta_pixel_connected": signals["has_meta_pixel"],
+            "cookie_consent": signals["has_cookie_consent"],
+            "privacy_policy": signals["has_privacy_policy"],
+            "forms_count": len(parser.forms) + (1 if (not parser.forms and signals["has_spa_forms"]) else 0),
         },
         "meta_snapshot": {
             "title": title_text,
@@ -988,6 +1622,7 @@ def audit_web_project(
         },
         "checks": checks,
         "recommendations": recommendations,
+        "manual_checklist": manual_checklist,
     }
 
 
@@ -1015,7 +1650,7 @@ def save_local_evaluation(project_id: str, report: Dict[str, Any], project_meta:
             projects.append(project_meta)
     payload = {
         "saved_at": datetime.datetime.now().isoformat(),
-        "note": "Evaluaciones locales privadas de tus webs (excluidas de Git / GitHub).",
+        "note": "Evaluaciones locales privadas de tus webs (4 Roles de Sentinel · Excluidas de Git/GitHub).",
         "count": len(reports),
         "projects": projects,
         "reports": reports,

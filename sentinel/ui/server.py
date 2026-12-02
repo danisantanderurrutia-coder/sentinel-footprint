@@ -269,6 +269,7 @@ class FleetAuditRequest(BaseModel):
     local_path: Optional[str] = ""
     live_url: Optional[str] = ""
     project_name: Optional[str] = ""
+    site_profile: Optional[str] = "portfolio"
 
 @app.post("/api/fleet/audit")
 def api_audit_fleet_project(payload: FleetAuditRequest):
@@ -276,6 +277,7 @@ def api_audit_fleet_project(payload: FleetAuditRequest):
         local_path=payload.local_path or "",
         live_url=payload.live_url or "",
         project_name=payload.project_name or "",
+        site_profile=payload.site_profile or "portfolio",
     )
     pid = (payload.project_id or payload.project_name or report.get("project_name", "web")).lower().replace(" ", "-")
     save_local_evaluation(pid, report)
@@ -284,6 +286,7 @@ def api_audit_fleet_project(payload: FleetAuditRequest):
 class FleetBatchAuditRequest(BaseModel):
     limit: int = 35
     github_owner: Optional[str] = ""
+    site_profile: Optional[str] = "portfolio"
 
 @app.post("/api/fleet/audit-all")
 def api_audit_all_fleet(payload: FleetBatchAuditRequest):
@@ -294,6 +297,7 @@ def api_audit_all_fleet(payload: FleetBatchAuditRequest):
             local_path=proj.get("local_path", ""),
             live_url=proj.get("pages_url", ""),
             project_name=proj.get("name", ""),
+            site_profile=payload.site_profile or "portfolio",
         )
         save_local_evaluation(proj["id"], report, proj)
         results.append(report)
