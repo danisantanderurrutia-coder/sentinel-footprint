@@ -270,6 +270,7 @@ class FleetAuditRequest(BaseModel):
     live_url: Optional[str] = ""
     project_name: Optional[str] = ""
     site_profile: Optional[str] = "portfolio"
+    render_dom: bool = False
 
 @app.post("/api/fleet/audit")
 def api_audit_fleet_project(payload: FleetAuditRequest):
@@ -278,6 +279,7 @@ def api_audit_fleet_project(payload: FleetAuditRequest):
         live_url=payload.live_url or "",
         project_name=payload.project_name or "",
         site_profile=payload.site_profile or "portfolio",
+        render_dom=payload.render_dom,
     )
     pid = (payload.project_id or payload.project_name or report.get("project_name", "web")).lower().replace(" ", "-")
     save_local_evaluation(pid, report)

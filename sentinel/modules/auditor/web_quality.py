@@ -705,6 +705,29 @@ def _scan_project_corpus(project_dir: str, raw_html: str) -> Dict[str, Any]:
     has_focus_styles = "focus-visible" in css_text or "focus:ring" in low_text or "focus:border" in low_text or ":focus" in css_text
     has_semantic_jsx = any(tag in low_text for tag in ("<main", "<nav", "<header", "<footer", "<section"))
 
+    # Hallmark Anti-Slop Signals (Floor / Reflex / Finish tells)
+    transition_all_count = len(re.findall(r"transition-all|transition:\s*all\b", low_text + "\n" + css_text))
+    has_purple_ai_gradient = bool(
+        re.search(r"from-(?:purple|violet|fuchsia)-\d{3}.*?(?:via|to)-(?:indigo|blue|cyan)-\d{3}", low_text)
+        or ("#8b5cf6" in low_text and "#3b82f6" in low_text)
+    )
+    uses_inter_or_roboto = bool(re.search(r"font-family:[^;]*(?:inter|roboto)|fonts\.googleapis\.com/css2\?family=(?:inter|roboto)\b", low_text + "\n" + css_text))
+    has_expressive_font = bool(
+        re.search(
+            r"(?:space grotesk|plus jakarta|jetbrains mono|geist|syne|outfit|instrument|fraunces|playfair|ibm plex|dm sans|sora|manrope|space mono)",
+            low_text + "\n" + css_text,
+        )
+    )
+    default_inter_only = uses_inter_or_roboto and not has_expressive_font
+    uppercase_eyebrow_count = len(re.findall(r"uppercase[^\"'\n]{0,40}tracking-(?:widest|wider)|tracking-(?:widest|wider)[^\"'\n]{0,40}uppercase", low_text))
+    has_placeholder_slop = any(
+        kw in low_text for kw in ("lorem ipsum", "dolor sit amet", "acme corp", "via.placeholder.com")
+    )
+    has_animations = bool(
+        re.search(r"@keyframes|animate-pulse|animate-bounce|animate-spin|framer-motion|transition:", low_text + "\n" + css_text)
+    )
+    has_reduced_motion = "prefers-reduced-motion" in css_text or "motion-reduce:" in low_text
+
     return {
         "has_ga4": has_ga4,
         "has_gtm": has_gtm,
@@ -725,6 +748,13 @@ def _scan_project_corpus(project_dir: str, raw_html: str) -> Dict[str, Any]:
         "has_semantic_jsx": has_semantic_jsx,
         "local_robots_txt": local_robots_txt,
         "local_has_sitemap": local_has_sitemap,
+        "transition_all_count": transition_all_count,
+        "has_purple_ai_gradient": has_purple_ai_gradient,
+        "default_inter_only": default_inter_only,
+        "uppercase_eyebrow_count": uppercase_eyebrow_count,
+        "has_placeholder_slop": has_placeholder_slop,
+        "has_animations": has_animations,
+        "has_reduced_motion": has_reduced_motion,
     }
 
 
@@ -783,11 +813,120 @@ def _does_robots_block_root(robots_txt: str) -> bool:
     return False
 
 
+def _render_live_dom_with_chrome(live_url: str, timeout_s: int = 8) -> Optional[str]:
+    """
+    Use local headless Google Chrome to hydrate client-side React/Vite SPAs (--dump-dom),
+    inspired by Hallmark's `sloplint --render` workflow. Returns rendered HTML or None.
+    """
+    if not live_url or not live_url.startswith(("http://", "https://")):
+        return None
+    chrome_candidates = [
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        "/usr/bin/google-chrome",
+        "/usr/bin/chromium",
+        "/usr/bin/chromium-browser",
+    ]
+    chrome_bin = next((p for p in chrome_candidates if os.path.isfile(p)), None)
+    if not chrome_bin:
+        return None
+    try:
+        out = subprocess.check_output(
+            [
+                chrome_bin,
+                "--headless=new",
+                "--disable-gpu",
+                "--no-sandbox",
+                "--virtual-time-budget=3000",
+                "--dump-dom",
+                live_url,
+            ],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=timeout_s,
+        )
+        if out and "<html" in out.lower():
+            return out
+    except Exception:
+        pass
+    return None
+
+
+def _assign_hallmark_gate_tier(check: Dict[str, Any]) -> str:
+    """
+    Classify each check into Hallmark's 3 deterministic gate tiers:
+      - 'floor'  : Non-negotiable baseline (Security, A11y, RGPD consent, indexing blocks, reduced motion)
+      - 'reflex' : AI-slop / default model tells (transition-all, Inter-only, purple gradients, placeholders, sitemap/OG)
+      - 'finish' : Craft & polish (canonical, HSTS bonus, README, favicon, minor copy polish)
+    """
+    title_low = check.get("title", "").lower()
+    status = check.get("status", "pass")
+
+    # Explicit Floor blockers
+    if status == "fail" or any(
+        kw in title_low
+        for kw in (
+            "https",
+            "credencial",
+            ".env",
+            "contenido mixto",
+            "bloqueado",
+            "robots.txt",
+            "noindex",
+            "viewport",
+            "<html lang",
+            "prefers-reduced-motion",
+            "alt-text",
+            "alt en",
+            "riesgo rgpd",
+            "política de privacidad",
+            "términos y condiciones",
+            "minimización",
+            "exceso de datos",
+            "formulario roto",
+            "teclado",
+        )
+    ):
+        return "floor"
+
+    # Explicit Reflex / Anti-Slop tells
+    if any(
+        kw in title_low
+        for kw in (
+            "anti-slop",
+            "hallmark",
+            "transition-all",
+            "gradiente",
+            "tipografía",
+            "placeholder",
+            "lorem",
+            "eyebrow",
+            "plantilla",
+            "metadescripción",
+            "título",
+            "opengraph",
+            "sitemap",
+            "botones",
+            "ctas",
+            "analytics",
+            "clarity",
+            "pixel",
+            "third-party embeds",
+            "target=\"_blank\"",
+            "impressum",
+            "consentimiento en formulario",
+        )
+    ):
+        return "reflex"
+
+    return "finish"
+
+
 def audit_web_project(
     local_path: str = "",
     live_url: str = "",
     project_name: str = "",
     site_profile: str = "portfolio",
+    render_dom: bool = False,
 ) -> Dict[str, Any]:
     """
     Full 4-Role Sentinel Audit:
@@ -820,6 +959,7 @@ def audit_web_project(
             pass
 
     # 2. Probe Live URL if provided
+    rendered_dom_used = False
     if live_url and live_url.startswith(("http://", "https://")):
         t0 = time.perf_counter()
         try:
@@ -835,6 +975,12 @@ def audit_web_project(
             live_headers = {k.lower(): v for k, v in resp.headers.items()}
             if resp.status_code == 200:
                 is_live_online = True
+                if render_dom:
+                    hydrated = _render_live_dom_with_chrome(live_url)
+                    if hydrated:
+                        html_content = hydrated
+                        html_source_label = f"{live_url} (DOM Renderizado Chrome)"
+                        rendered_dom_used = True
                 if not html_content:
                     html_content = resp.text
                     html_source_label = live_url
@@ -1297,6 +1443,79 @@ def audit_web_project(
             "detail": "Handler de envío localizado en código fuente; haz 1 envío real de prueba post-deploy.",
         })
 
+    # Hallmark Anti-Slop Checks (Integrated from nutlope/hallmark skills)
+    anti_slop_score = 100
+    if signals["has_placeholder_slop"]:
+        anti_slop_score -= 30
+        ux_score -= 10
+        checks.append({
+            "pillar": "ux_a11y",
+            "status": "fail",
+            "title": "Hallmark Anti-Slop: Texto placeholder o de plantilla detectado (Lorem Ipsum / Acme)",
+            "detail": "Elimina textos de relleno antes de publicar; da aspecto de borrador sin terminar.",
+        })
+
+    if signals["has_animations"] and not signals["has_reduced_motion"]:
+        anti_slop_score -= 15
+        ux_score -= 6
+        checks.append({
+            "pillar": "ux_a11y",
+            "status": "warn",
+            "title": "Hallmark Floor: Animaciones sin soporte prefers-reduced-motion",
+            "detail": "Añade @media (prefers-reduced-motion: reduce) o clases motion-reduce: para accesibilidad vestibular.",
+        })
+        recommendations.append({
+            "pillar": "UX & A11y // Hallmark Floor",
+            "title": "Soporte obligatorio prefers-reduced-motion en CSS",
+            "snippet": "@media (prefers-reduced-motion: reduce) {\n  *, *::before, *::after {\n    animation-duration: 0.01ms !important;\n    transition-duration: 0.01ms !important;\n  }\n}",
+        })
+
+    if signals["transition_all_count"] >= 3:
+        anti_slop_score -= 15
+        ux_score -= 5
+        checks.append({
+            "pillar": "ux_a11y",
+            "status": "warn",
+            "title": f"Hallmark Reflex: Abuso de transition-all ({signals['transition_all_count']} ocurrencias)",
+            "detail": "Reemplaza transition-all por transition-colors o transition-transform para evitar repintados costosos.",
+        })
+
+    if signals["has_purple_ai_gradient"]:
+        anti_slop_score -= 15
+        checks.append({
+            "pillar": "ux_a11y",
+            "status": "warn",
+            "title": "Hallmark Reflex: Gradiente cliché IA (púrpura → azul/índigo)",
+            "detail": "Considera una paleta de marca propia con contraste definido para diferenciar tu diseño.",
+        })
+
+    if signals["default_inter_only"]:
+        anti_slop_score -= 10
+        checks.append({
+            "pillar": "ux_a11y",
+            "status": "warn",
+            "title": "Hallmark Reflex: Tipografía por defecto Inter/Roboto sin pairing distintivo",
+            "detail": "Combina una fuente Display o Monospace con carácter (ej. Space Grotesk, Geist, Instrument Serif) para personalidad propia.",
+        })
+
+    if signals["uppercase_eyebrow_count"] >= 4:
+        anti_slop_score -= 10
+        checks.append({
+            "pillar": "ux_a11y",
+            "status": "warn",
+            "title": f"Hallmark Reflex: Exceso de etiquetas uppercase + tracking ({signals['uppercase_eyebrow_count']} bloques)",
+            "detail": "Evita repetir micro-eyebrows en mayúsculas sobre cada sección; varía la jerarquía tipográfica.",
+        })
+
+    if anti_slop_score >= 85:
+        checks.append({
+            "pillar": "ux_a11y",
+            "status": "pass",
+            "title": "Hallmark Anti-Slop: Diseño limpio sin tics genéricos de plantilla IA",
+            "detail": "Sin texto de relleno ni abusos típicos de scaffolding automático.",
+        })
+
+    anti_slop_score = max(0, min(100, anti_slop_score))
     ux_score = max(0, min(100, ux_score))
 
     # =========================================================================
@@ -1571,6 +1790,14 @@ def audit_web_project(
         },
     ]
 
+    # Classify every check into Hallmark Gate Tiers (floor | reflex | finish)
+    for chk in checks:
+        chk["gate_tier"] = _assign_hallmark_gate_tier(chk)
+
+    floor_fails = sum(1 for c in checks if c["gate_tier"] == "floor" and c["status"] == "fail")
+    reflex_warns = sum(1 for c in checks if c["gate_tier"] == "reflex" and c["status"] != "pass")
+    finish_notes = sum(1 for c in checks if c["gate_tier"] == "finish" and c["status"] != "pass")
+
     return {
         "project_name": site_label,
         "site_profile": profile,
@@ -1583,6 +1810,13 @@ def audit_web_project(
         "overall_score": overall,
         "grade": grade,
         "verdict": verdict,
+        "gate_summary": {
+            "floor_fails": floor_fails,
+            "reflex_warns": reflex_warns,
+            "finish_notes": finish_notes,
+            "anti_slop_score": anti_slop_score,
+            "rendered_dom_used": rendered_dom_used,
+        },
         "roles": {
             "ciso": ciso_score,
             "dpo_legal": dpo_score,
