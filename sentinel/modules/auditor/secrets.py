@@ -161,3 +161,116 @@ def scan_local_secrets(target_path: str) -> List[Finding]:
             continue
 
     return findings
+
+
+BUNDLE_SERVER_SECRET_PATTERNS: List[Tuple[str, str, Severity, re.Pattern]] = [
+    (
+        "PRIVATE_KEY",
+        "Clave Privada en Bundle Compilado",
+        Severity.CRITICAL,
+        re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----"),
+    ),
+    (
+        "OPENAI_KEY",
+        "OpenAI API Key filtrada en bundle frontend",
+        Severity.CRITICAL,
+        re.compile(r"sk-(?:proj|svcacct)-[A-Za-z0-9_-]{24,}"),
+    ),
+    (
+        "ANTHROPIC_KEY",
+        "Anthropic API Key filtrada en bundle frontend",
+        Severity.CRITICAL,
+        re.compile(r"sk-ant-api03-[A-Za-z0-9_-]{24,}"),
+    ),
+    (
+        "STRIPE_LIVE_SECRET",
+        "Stripe Secret Key (sk_live_/rk_live_) en bundle frontend",
+        Severity.CRITICAL,
+        re.compile(r"(?:sk|rk)_live_[0-9a-zA-Z]{24}"),
+    ),
+    (
+        "GITHUB_TOKEN",
+        "GitHub Token en bundle frontend",
+        Severity.CRITICAL,
+        re.compile(r"(?:gh[pousr]_[A-Za-z0-9_]{36,255}|github_pat_[A-Za-z0-9_]{82})"),
+    ),
+    (
+        "AWS_ACCESS_KEY",
+        "AWS Access Key ID en bundle frontend",
+        Severity.HIGH,
+        re.compile(r"(?<![A-Z0-9])(?:AKIA|ASIA|ABIA|ACCA)[A-Z0-9]{16}(?![A-Z0-9])"),
+    ),
+    (
+        "SUPABASE_SERVICE_ROLE",
+        "Posible Supabase service_role key expuesta en frontend",
+        Severity.CRITICAL,
+        re.compile(r"(?i)service_role[\"']?\s*[:=]\s*[\"']eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}"),
+    ),
+    (
+        "DB_CONNECTION_STRING",
+        "Cadena de conexión a base de datos en bundle frontend",
+        Severity.CRITICAL,
+        re.compile(r"(?:postgres|postgresql|mysql|mongodb(?:\+srv)?):\/\/[a-zA-Z0-9_]+:[^@\s\"']+@[a-zA-Z0-9.-]+"),
+    ),
+]
+
+
+def scan_compiled_bundles(target_path: str) -> List[Finding]:
+    """
+    Inspect compiled frontend output dirs (dist/, build/, .next/static/)
+    for server-only secrets accidentally bundled via VITE_* or NEXT_PUBLIC_*.
+    """
+    findings: List[Finding] = []
+    abs_target = os.path.abspath(target_path)
+    if not os.path.isdir(abs_target):
+        return findings
+
+    bundle_roots = [
+        os.path.join(abs_target, "dist"),
+        os.path.join(abs_target, "build"),
+        os.path.join(abs_target, ".next", "static"),
+        os.path.join(abs_target, "web", "dist"),
+    ]
+
+    scanned_files = 0
+    for b_root in bundle_roots:
+        if not os.path.isdir(b_root):
+            continue
+        for root, _, files in os.walk(b_root):
+            for fname in files:
+                if not fname.endswith((".js", ".mjs", ".html")):
+                    continue
+                full_p = os.path.join(root, fname)
+                if scanned_files >= 60:
+                    break
+                try:
+                    if os.path.getsize(full_p) > 4_000_000:
+                        continue
+                    scanned_files += 1
+                    with open(full_p, "r", encoding="utf-8", errors="ignore") as f:
+                        content = f.read()
+                    rel = os.path.relpath(full_p, abs_target)
+                    for secret_id, secret_name, severity, pattern in BUNDLE_SERVER_SECRET_PATTERNS:
+                        match = pattern.search(content)
+                        if match:
+                            matched_str = match.group(0)
+                            masked = (
+                                matched_str[:4] + "*" * max(4, min(12, len(matched_str) - 8)) + matched_str[-4:]
+                                if len(matched_str) > 10
+                                else "***"
+                            )
+                            findings.append(
+                                Finding(
+                                    id=f"BUNDLE_SECRET_{secret_id}",
+                                    name=secret_name,
+                                    severity=severity,
+                                    category="Compiled Bundle Leak",
+                                    target=rel,
+                                    details=f"Secreto de servidor encontrado en build público '{rel}' ({masked}). Nunca uses prefijos VITE_/NEXT_PUBLIC_ para secretos.",
+                                    educational_card=AUDITOR_KNOWLEDGE_BASE.get("HARDCODED_SECRET"),
+                                )
+                            )
+                except (OSError, UnicodeDecodeError):
+                    continue
+
+    return findings

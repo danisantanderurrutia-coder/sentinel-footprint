@@ -7,7 +7,8 @@ import os
 import re
 import json
 import subprocess
-from typing import List
+from typing import Any, Dict, List
+import shutil
 from sentinel.core.models import Finding, Severity
 from sentinel.modules.auditor.knowledge_base import AUDITOR_KNOWLEDGE_BASE
 
@@ -100,4 +101,74 @@ def audit_dependencies(project_path: str) -> List[Finding]:
             except OSError:
                 pass
 
+    # 2. Auditoría Node/JS si existe package-lock.json y npm
+    pkg_dir = abs_path if os.path.isdir(abs_path) else os.path.dirname(abs_path)
+    if os.path.isfile(os.path.join(pkg_dir, "package-lock.json")) and shutil.which("npm"):
+        try:
+            proc = subprocess.run(
+                ["npm", "audit", "--json"],
+                cwd=pkg_dir,
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            raw = proc.stdout.strip()
+            if raw.startswith("{"):
+                audit_data = json.loads(raw)
+                vulns = audit_data.get("vulnerabilities", {})
+                if isinstance(vulns, dict):
+                    for pkg_name, vinfo in list(vulns.items())[:25]:
+                        sev_str = str(vinfo.get("severity", "moderate")).lower()
+                        if sev_str not in {"critical", "high"}:
+                            continue
+                        sev = Severity.CRITICAL if sev_str == "critical" else Severity.HIGH
+                        findings.append(Finding(
+                            id=f"NPM_AUDIT_{pkg_name.upper()}",
+                            name=f"Vulnerabilidad npm ({sev_str}) en {pkg_name}",
+                            severity=sev,
+                            category="SCA / Dependencias Node",
+                            target=f"{os.path.join(pkg_dir, 'package.json')}:{pkg_name}",
+                            details=f"npm audit reporta severidad {sev_str} en el paquete '{pkg_name}'. Ejecuta 'npm audit fix'.",
+                            educational_card=AUDITOR_KNOWLEDGE_BASE.get("VULNERABLE_DEPENDENCY")
+                        ))
+        except (subprocess.SubprocessError, json.JSONDecodeError, OSError):
+            pass
+
     return findings
+
+
+def summarize_npm_audit(project_path: str) -> Dict[str, Any]:
+    """Quick structured npm audit summary (safe offline fallback if no lockfile/npm)."""
+    pkg_dir = os.path.abspath(project_path)
+    if not os.path.isdir(pkg_dir) or not os.path.isfile(os.path.join(pkg_dir, "package.json")):
+        return {"has_package_json": False, "has_lockfile": False, "ran": False, "critical": 0, "high": 0, "moderate": 0}
+
+    has_lock = os.path.isfile(os.path.join(pkg_dir, "package-lock.json"))
+    if not has_lock or not shutil.which("npm"):
+        return {"has_package_json": True, "has_lockfile": has_lock, "ran": False, "critical": 0, "high": 0, "moderate": 0}
+
+    try:
+        proc = subprocess.run(
+            ["npm", "audit", "--json"],
+            cwd=pkg_dir,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        raw = proc.stdout.strip()
+        if raw.startswith("{"):
+            data = json.loads(raw)
+            meta = data.get("metadata", {}).get("vulnerabilities", {})
+            if isinstance(meta, dict):
+                return {
+                    "has_package_json": True,
+                    "has_lockfile": True,
+                    "ran": True,
+                    "critical": int(meta.get("critical", 0)),
+                    "high": int(meta.get("high", 0)),
+                    "moderate": int(meta.get("moderate", 0)),
+                }
+    except (subprocess.SubprocessError, json.JSONDecodeError, OSError, ValueError):
+        pass
+
+    return {"has_package_json": True, "has_lockfile": has_lock, "ran": False, "critical": 0, "high": 0, "moderate": 0}

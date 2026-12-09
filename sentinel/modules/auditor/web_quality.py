@@ -29,7 +29,8 @@ from typing import Any, Dict, List, Optional, Tuple
 import requests
 
 from sentinel.core.config import settings
-from sentinel.modules.auditor.secrets import scan_local_secrets
+from sentinel.modules.auditor.dependencies import summarize_npm_audit
+from sentinel.modules.auditor.secrets import scan_local_secrets, scan_compiled_bundles
 
 DOCUMENTS_ROOT = os.path.expanduser("~/Documents")
 LOCAL_EVALUATIONS_PATH = os.path.abspath(
@@ -594,8 +595,10 @@ def _scan_project_corpus(project_dir: str, raw_html: str) -> Dict[str, Any]:
       - Local robots.txt & sitemap.xml files
     """
     corpus_chunks = [raw_html] if raw_html else []
+    backend_chunks: List[str] = []
     css_chunks: List[str] = []
     local_files_lower: set[str] = set()
+    local_rel_paths_lower: set[str] = set()
     local_robots_txt: Optional[str] = None
     local_has_sitemap = False
 
@@ -606,6 +609,7 @@ def _scan_project_corpus(project_dir: str, raw_html: str) -> Dict[str, Any]:
                 low = fname.lower()
                 local_files_lower.add(low)
                 full_p = os.path.join(root, fname)
+                local_rel_paths_lower.add(os.path.relpath(full_p, project_dir).lower())
                 if low == "robots.txt" and local_robots_txt is None:
                     try:
                         with open(full_p, "r", encoding="utf-8", errors="ignore") as f:
@@ -621,6 +625,18 @@ def _scan_project_corpus(project_dir: str, raw_html: str) -> Dict[str, Any]:
                                 corpus_chunks.append(f.read())
                     except OSError:
                         pass
+                elif low.endswith((".py", ".sql", ".prisma", ".toml", ".yaml", ".yml")) or low in {
+                    "package.json",
+                    "requirements.txt",
+                    "dockerfile",
+                    ".env.example",
+                }:
+                    try:
+                        if os.path.getsize(full_p) < 250_000:
+                            with open(full_p, "r", encoding="utf-8", errors="ignore") as f:
+                                backend_chunks.append(f.read())
+                    except OSError:
+                        pass
                 elif low.endswith(".css"):
                     try:
                         if os.path.getsize(full_p) < 250_000:
@@ -631,6 +647,7 @@ def _scan_project_corpus(project_dir: str, raw_html: str) -> Dict[str, Any]:
 
     full_text = "\n".join(corpus_chunks)
     low_text = full_text.lower()
+    infra_text = (low_text + "\n" + "\n".join(backend_chunks).lower())
     css_text = "\n".join(css_chunks).lower()
 
     # Analytics & Growth sensors (use case-sensitive IDs so Tailwind bg-transparent never false-matches G-XXXX!)
@@ -728,6 +745,77 @@ def _scan_project_corpus(project_dir: str, raw_html: str) -> Dict[str, Any]:
     )
     has_reduced_motion = "prefers-reduced-motion" in css_text or "motion-reduce:" in low_text
 
+    # Backend, Architecture & SDLC Readiness Signals (for Infra & SRE Role)
+    has_backend_files = any(p.endswith((".py", ".sql", ".prisma")) or "/api/" in p or p.startswith("api/") for p in local_rel_paths_lower)
+    uses_supabase_or_sql = any(
+        kw in infra_text
+        for kw in ("@supabase/", "supabase_url", "create table ", "postgresql://", "postgres://", "prisma", "sqlalchemy", "drizzle-orm", "sqlite3")
+    )
+    has_ai_endpoints = any(
+        kw in infra_text
+        for kw in ("openai", "@google/genai", "google-generativeai", "@anthropic-ai/", "anthropic", "langchain", "/api/chat", "/api/generate", "generativelanguage.googleapis.com")
+    )
+    has_payments_or_webhooks = any(
+        kw in infra_text for kw in ("stripe", "mercadopago", "lemonsqueezy", "webhook")
+    )
+    has_auth_provider = any(
+        kw in infra_text
+        for kw in (
+            "@clerk/", "clerkprovider", "firebase/auth", "firebase-admin",
+            "@supabase/ssr", "supabase.auth.", "next-auth", "@auth/",
+            "auth0", "lucia", "kinde", "supabase/auth",
+        )
+    )
+    has_login_surface = any(
+        kw in infra_text for kw in ("/login", "/signup", "/register", "sign_in", "signin", "createuser", "password_hash")
+    )
+    has_rls_policies = (
+        "enable row level security" in infra_text
+        or "create policy " in infra_text
+        or "row_level_security" in infra_text
+    )
+    has_rate_limit = any(
+        kw in infra_text
+        for kw in (
+            "@upstash/ratelimit", "express-rate-limit", "slowapi", "fastapi-limiter",
+            "ratelimit", "rate_limit", "ratelimiter", "bottleneck", "throttle",
+        )
+    )
+    has_redis_cache = any(
+        kw in infra_text
+        for kw in ("ioredis", "@upstash/redis", "\"redis\"", "'redis'", "import redis", "from redis", "aioredis", "unstable_cache", "cache-control")
+    )
+    has_async_queue = any(
+        kw in infra_text
+        for kw in ("bullmq", "celery", "inngest", "@upstash/qstash", "dramatiq", "backgroundtasks", "cloud_tasks", "trigger.dev", "queue(")
+    )
+    has_input_validation = any(
+        kw in infra_text
+        for kw in ("\"zod\"", "'zod'", "from 'zod'", "from \"zod\"", "pydantic", "basemodel", "valibot", "class-validator", "joi")
+    )
+    has_webhook_verify = any(
+        kw in infra_text
+        for kw in ("constructevent", "svix", "verifysignature", "hmac.new", "timing_safe_equal", "timingsafeequal")
+    )
+    has_observability = any(
+        kw in infra_text
+        for kw in ("@sentry/", "sentry_sdk", "sentry.init", "opentelemetry", "pino", "winston", "structlog", "/api/health", "\"/health\"")
+    )
+    has_load_test_script = (
+        any("k6" in p or "locust" in p or "artillery" in p for p in local_rel_paths_lower)
+        or any(kw in infra_text for kw in ("from 'k6/http'", "from \"k6/http\"", "locustfile", "artillery"))
+    )
+    is_fullstack_or_api = bool(
+        has_backend_files
+        or uses_supabase_or_sql
+        or has_ai_endpoints
+        or has_auth_provider
+        or "fastapi(" in infra_text
+        or "express(" in infra_text
+        or "app.post(" in infra_text
+        or "router.post(" in infra_text
+    )
+
     return {
         "has_ga4": has_ga4,
         "has_gtm": has_gtm,
@@ -755,6 +843,20 @@ def _scan_project_corpus(project_dir: str, raw_html: str) -> Dict[str, Any]:
         "has_placeholder_slop": has_placeholder_slop,
         "has_animations": has_animations,
         "has_reduced_motion": has_reduced_motion,
+        "is_fullstack_or_api": is_fullstack_or_api,
+        "uses_supabase_or_sql": uses_supabase_or_sql,
+        "has_ai_endpoints": has_ai_endpoints,
+        "has_payments_or_webhooks": has_payments_or_webhooks,
+        "has_auth_provider": has_auth_provider,
+        "has_login_surface": has_login_surface,
+        "has_rls_policies": has_rls_policies,
+        "has_rate_limit": has_rate_limit,
+        "has_redis_cache": has_redis_cache,
+        "has_async_queue": has_async_queue,
+        "has_input_validation": has_input_validation,
+        "has_webhook_verify": has_webhook_verify,
+        "has_observability": has_observability,
+        "has_load_test_script": has_load_test_script,
     }
 
 
@@ -884,6 +986,12 @@ def _assign_hallmark_gate_tier(check: Dict[str, Any]) -> str:
             "exceso de datos",
             "formulario roto",
             "teclado",
+            "row level security",
+            "rls",
+            "rate limit",
+            "bundle público",
+            "vulnerabilidad crítica",
+            "auth casera",
         )
     ):
         return "floor"
@@ -914,6 +1022,13 @@ def _assign_hallmark_gate_tier(check: Dict[str, Any]) -> str:
             "target=\"_blank\"",
             "impressum",
             "consentimiento en formulario",
+            "redis",
+            "colas asíncronas",
+            "validación",
+            "webhook",
+            "observabilidad",
+            "load test",
+            "npm audit",
         )
     ):
         return "reflex"
@@ -1725,12 +1840,255 @@ def audit_web_project(
 
     growth_score = max(0, min(100, growth_score))
 
-    # Overall weighted score across Sentinel's 4 Titles
+    # =========================================================================
+    # TÍTULO 5 (Web) / ROL 06 (Global): SENTINEL // INFRA & SRE (SDLC Backend Readiness)
+    # =========================================================================
+    infra_score = 100
+    is_fullstack = signals["is_fullstack_or_api"]
+
+    # 5.1 Compiled frontend bundle leak scan (dist/, build/, .next/)
+    bundle_leaks = scan_compiled_bundles(local_path) if local_path and os.path.isdir(local_path) else []
+    if bundle_leaks:
+        infra_score -= min(45, len(bundle_leaks) * 25)
+        checks.append({
+            "pillar": "infra_sre",
+            "status": "fail",
+            "title": f"{len(bundle_leaks)} secreto(s) de servidor filtrado(s) en bundle público (dist/.next)",
+            "detail": f"Crítico: {bundle_leaks[0].name} en {bundle_leaks[0].target}.",
+        })
+    elif local_path and os.path.isdir(local_path):
+        checks.append({
+            "pillar": "infra_sre",
+            "status": "pass",
+            "title": "Sin secretos de servidor en bundles compilados (dist / .next)",
+            "detail": "Verificado que no se empaquetaron claves privadas, Stripe live, OpenAI o service_role en JS cliente.",
+        })
+
+    # 5.2 Node npm audit summary when package.json exists
+    npm_info = summarize_npm_audit(local_path) if local_path and os.path.isdir(local_path) else {"has_package_json": False, "ran": False}
+    if npm_info.get("has_package_json"):
+        if npm_info.get("ran"):
+            crit_hi = npm_info.get("critical", 0) + npm_info.get("high", 0)
+            if crit_hi > 0:
+                infra_score -= min(22, npm_info.get("critical", 0) * 12 + npm_info.get("high", 0) * 6)
+                checks.append({
+                    "pillar": "infra_sre",
+                    "status": "fail" if npm_info.get("critical", 0) > 0 else "warn",
+                    "title": f"npm audit: {npm_info.get('critical', 0)} crítica(s) y {npm_info.get('high', 0)} alta(s) en dependencias JS",
+                    "detail": "Ejecuta 'npm audit fix' antes de desplegar a producción.",
+                })
+            else:
+                checks.append({
+                    "pillar": "infra_sre",
+                    "status": "pass",
+                    "title": "Dependencias Node/npm auditadas sin CVEs altos ni críticos",
+                    "detail": "npm audit --json limpio en severidades high/critical.",
+                })
+        elif not npm_info.get("has_lockfile"):
+            infra_score -= 4
+            checks.append({
+                "pillar": "infra_sre",
+                "status": "warn",
+                "title": "Falta package-lock.json para auditar y congelar versiones (npm audit)",
+                "detail": "Genera un lockfile reproducible antes de producción.",
+            })
+
+    # 5.3 Live HTTP Cache-Control & Rate-Limit header telemetry
+    has_live_cache_hdr = bool(live_headers.get("cache-control") or live_headers.get("cf-cache-status") or live_headers.get("x-vercel-cache") or live_headers.get("etag"))
+    has_live_rl_hdr = any(k.startswith(("x-ratelimit", "ratelimit")) or k == "retry-after" for k in live_headers)
+    if is_live_online:
+        if has_live_cache_hdr:
+            checks.append({
+                "pillar": "infra_sre",
+                "status": "pass",
+                "title": "Cabeceras HTTP de Caché / CDN detectadas en vivo",
+                "detail": f"Cache-Control: {live_headers.get('cache-control') or live_headers.get('cf-cache-status') or 'ETag activo'}.",
+            })
+        else:
+            infra_score -= 5
+            checks.append({
+                "pillar": "infra_sre",
+                "status": "warn",
+                "title": "Respuesta en vivo sin Cache-Control / ETag explícito",
+                "detail": "Configura caché HTTP/CDN para aliviar peticiones repetidas.",
+            })
+        if has_live_rl_hdr:
+            checks.append({
+                "pillar": "infra_sre",
+                "status": "pass",
+                "title": "Cabeceras RateLimit activas en respuestas del servidor/edge",
+                "detail": "Protección anti-abuso visible en borde HTTP.",
+            })
+
+    # 5.4 Full-Stack / AI / DB Architecture SDLC Checks
+    if is_fullstack:
+        # Auth Provider
+        if signals["has_auth_provider"]:
+            checks.append({
+                "pillar": "infra_sre",
+                "status": "pass",
+                "title": "Proveedor de Autenticación real detectado (Clerk / Firebase / Supabase / Auth.js)",
+                "detail": "Gestión de sesiones y credenciales delegada a proveedor auditado.",
+            })
+        elif signals["has_login_surface"]:
+            infra_score -= 18
+            checks.append({
+                "pillar": "infra_sre",
+                "status": "fail",
+                "title": "Rutas de login/auth detectadas sin proveedor dedicado (posible auth casera)",
+                "detail": "Usa Clerk, Firebase Auth o Supabase Auth en vez de implementar sesiones/hashing propios.",
+            })
+
+        # Row Level Security (RLS)
+        if signals["uses_supabase_or_sql"]:
+            if signals["has_rls_policies"]:
+                checks.append({
+                    "pillar": "infra_sre",
+                    "status": "pass",
+                    "title": "Políticas Row Level Security (RLS) detectadas en SQL/migraciones",
+                    "detail": "Aislamiento de filas por usuario configurado en base de datos.",
+                })
+            else:
+                infra_score -= 20
+                checks.append({
+                    "pillar": "infra_sre",
+                    "status": "fail",
+                    "title": "Base de datos SQL/Supabase sin Row Level Security (RLS) detectable",
+                    "detail": "Activa ALTER TABLE ... ENABLE ROW LEVEL SECURITY y policies por auth.uid() para evitar fugas entre usuarios.",
+                })
+                recommendations.append({
+                    "pillar": "INFRA & SRE // DB RLS",
+                    "title": "Política mínima de Row Level Security (Postgres / Supabase)",
+                    "snippet": "ALTER TABLE public.user_items ENABLE ROW LEVEL SECURITY;\nCREATE POLICY \"Solo el dueño lee/edita sus filas\"\n  ON public.user_items FOR ALL\n  USING (auth.uid() = user_id)\n  WITH CHECK (auth.uid() = user_id);",
+                })
+
+        # Rate Limiting (especially AI & Auth endpoints)
+        if signals["has_rate_limit"] or has_live_rl_hdr:
+            checks.append({
+                "pillar": "infra_sre",
+                "status": "pass",
+                "title": "Rate Limiting integrado para frenar spam y abuso en API/IA",
+                "detail": "Se detectó librería o cabecera de límite de peticiones.",
+            })
+        elif signals["has_ai_endpoints"] or signals["has_login_surface"]:
+            infra_score -= 18
+            checks.append({
+                "pillar": "infra_sre",
+                "status": "fail",
+                "title": "Endpoints de IA o Login sin Rate Limiting detectable en código",
+                "detail": "Sin rate limit un bot puede drenar tu cuota OpenAI/Gemini o hacer fuerza bruta.",
+            })
+            recommendations.append({
+                "pillar": "INFRA & SRE // Rate Limit",
+                "title": "Rate Limiter rápido en FastAPI (slowapi) o Next.js (Upstash Redis)",
+                "snippet": "# Python FastAPI (slowapi)\nfrom slowapi import Limiter\nfrom slowapi.util import get_remote_address\nlimiter = Limiter(key_func=get_remote_address)\n@app.post('/api/ai-chat')\n@limiter.limit('15/minute')\nasync def ai_chat(request: Request): ...",
+            })
+
+        # Input Validation & Webhook Signatures
+        if not signals["has_input_validation"]:
+            infra_score -= 8
+            checks.append({
+                "pillar": "infra_sre",
+                "status": "warn",
+                "title": "Sin esquema formal de validación de inputs (Zod / Pydantic)",
+                "detail": "Valida estrictamente todo body JSON y parámetro en el backend.",
+            })
+        if signals["has_payments_or_webhooks"] and not signals["has_webhook_verify"]:
+            infra_score -= 12
+            checks.append({
+                "pillar": "infra_sre",
+                "status": "warn",
+                "title": "Webhooks / pagos sin verificación criptográfica de firma detectada",
+                "detail": "Verifica siempre la firma (stripe.webhooks.constructEvent / svix / HMAC).",
+            })
+
+        # Redis Caching & Async Queues
+        if signals["has_redis_cache"]:
+            checks.append({
+                "pillar": "infra_sre",
+                "status": "pass",
+                "title": "Capa de caché Redis / HTTP Cache-Control configurada",
+                "detail": "Reduce carga repetitiva sobre la base de datos.",
+            })
+        else:
+            infra_score -= 6
+            checks.append({
+                "pillar": "infra_sre",
+                "status": "warn",
+                "title": "Sin caché Redis para consultas repetidas detectado",
+                "detail": "Cachea lecturas frecuentes con Redis/Upstash conforme escale el tráfico.",
+            })
+
+        if signals["has_async_queue"]:
+            checks.append({
+                "pillar": "infra_sre",
+                "status": "pass",
+                "title": "Colas asíncronas / Background Jobs detectados (BullMQ / Celery / Inngest)",
+                "detail": "Procesos pesados desacoplados del ciclo HTTP.",
+            })
+        elif signals["has_ai_endpoints"]:
+            infra_score -= 6
+            checks.append({
+                "pillar": "infra_sre",
+                "status": "warn",
+                "title": "Tareas de IA/pesadas sin cola asíncrona detectada (Queues/Workers)",
+                "detail": "Mueve generación pesada, PDFs o envíos masivos a BullMQ/Celery/Inngest para evitar timeouts.",
+            })
+
+        # Observability & Pre-launch Load Tests
+        if signals["has_observability"]:
+            checks.append({
+                "pillar": "infra_sre",
+                "status": "pass",
+                "title": "Observabilidad / Healthcheck detectado (Sentry / Logs / /health)",
+                "detail": "Telemetría de errores lista para producción.",
+            })
+        else:
+            infra_score -= 6
+            checks.append({
+                "pillar": "infra_sre",
+                "status": "warn",
+                "title": "Sin Sentry / OpenTelemetry / healthcheck detectado",
+                "detail": "Añade seguimiento de errores en producción y endpoint /health.",
+            })
+
+        if signals["has_load_test_script"]:
+            checks.append({
+                "pillar": "infra_sre",
+                "status": "pass",
+                "title": "Scripts de Load Test (k6 / Locust / Artillery) presentes en el repo",
+                "detail": "Listo para validar concurrencia pre-lanzamiento.",
+            })
+        else:
+            infra_score -= 5
+            checks.append({
+                "pillar": "infra_sre",
+                "status": "warn",
+                "title": "Faltan pruebas de carga (Load Test k6 / Smoke Runner pre-lanzamiento)",
+                "detail": "Usa el Mini-Runner de Sentinel o k6 para medir p95 y errores bajo concurrencia.",
+            })
+            recommendations.append({
+                "pillar": "INFRA & SRE // Load Test",
+                "title": "Script k6 mínimo para prueba de carga antes de lanzar",
+                "snippet": "import http from 'k6/http';\nimport { check, sleep } from 'k6';\nexport const options = { vus: 25, duration: '30s' };\nexport default function () {\n  const res = http.get('" + (live_url or "https://tu-app.com") + "');\n  check(res, { 'status 200 o 429': (r) => r.status === 200 || r.status === 429 });\n  sleep(0.5);\n}",
+            })
+    else:
+        checks.append({
+            "pillar": "infra_sre",
+            "status": "pass",
+            "title": "Arquitectura estática / frontend ligero (sin DB ni APIs críticas expuestas)",
+            "detail": "Menor superficie de ataque backend. Aplica igualmente el Smoke Test antes de campañas de tráfico.",
+        })
+
+    infra_score = max(0, min(100, infra_score))
+
+    # Overall weighted score across Sentinel's 5 Web Titles
     overall = int(round(
-        ciso_score * 0.28
-        + dpo_score * 0.24
-        + ux_score * 0.24
-        + growth_score * 0.24
+        ciso_score * 0.24
+        + dpo_score * 0.20
+        + ux_score * 0.18
+        + growth_score * 0.18
+        + infra_score * 0.20
     ))
 
     if overall >= 90:
@@ -1788,6 +2146,20 @@ def audit_web_project(
             "hint": "Usa activos propios, licencias comerciales válidas o dominio público / Unsplash / Lucide.",
             "auto_hint": False,
         },
+        {
+            "id": "infra_load_and_caps",
+            "role": "INFRA & SRE",
+            "title": "Smoke/Load Test ejecutado y límites de gasto (Spending Caps) activos en APIs de IA/Cloud",
+            "hint": "Ejecuta el Mini-Runner de Sentinel o k6 y fija alertas/topes de facturación en OpenAI/GCP/Vercel.",
+            "auto_hint": signals["has_load_test_script"],
+        },
+        {
+            "id": "infra_backups_dr",
+            "role": "INFRA & SRE",
+            "title": "Backups automáticos de DB, plan de rollback y alertas de caída/errores (Sentry/Uptime) activos",
+            "hint": "No basta con que funcione hoy: asegura recuperación ante migraciones o picos de tráfico.",
+            "auto_hint": signals["has_observability"],
+        },
     ]
 
     # Classify every check into Hallmark Gate Tiers (floor | reflex | finish)
@@ -1822,6 +2194,7 @@ def audit_web_project(
             "dpo_legal": dpo_score,
             "ux_a11y": ux_score,
             "growth_seo": growth_score,
+            "infra_sre": infra_score,
         },
         # Backwards-compatible pillar keys
         "pillars": {
@@ -1842,6 +2215,14 @@ def audit_web_project(
             "cookie_consent": signals["has_cookie_consent"],
             "privacy_policy": signals["has_privacy_policy"],
             "forms_count": len(parser.forms) + (1 if (not parser.forms and signals["has_spa_forms"]) else 0),
+            "infra_is_fullstack": is_fullstack,
+            "auth_provider": signals["has_auth_provider"],
+            "rls_detected": signals["has_rls_policies"],
+            "rate_limit_detected": signals["has_rate_limit"] or has_live_rl_hdr,
+            "redis_detected": signals["has_redis_cache"] or has_live_cache_hdr,
+            "async_queue_detected": signals["has_async_queue"],
+            "observability_detected": signals["has_observability"],
+            "load_test_detected": signals["has_load_test_script"],
         },
         "meta_snapshot": {
             "title": title_text,

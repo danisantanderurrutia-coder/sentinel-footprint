@@ -24,6 +24,7 @@ from sentinel.modules.auditor.web_quality import (
     save_local_evaluation,
     _resolve_github_owner,
 )
+from sentinel.modules.auditor.smoke_runner import run_smoke_load_test
 
 from sentinel.modules.footprint.hibp import check_password_leak_k_anonymity, explain_k_anonymity
 from sentinel.modules.footprint.gdpr_engine import generate_erasure_request_es, generate_erasure_request_en
@@ -309,3 +310,23 @@ def api_audit_all_fleet(payload: FleetBatchAuditRequest):
         "average_score": avg_score,
         "reports": results,
     }
+
+
+class SmokeTestRequest(BaseModel):
+    url: str
+    total_requests: int = 20
+    concurrency: int = 5
+    timeout_s: float = 5.0
+
+
+@app.post("/api/fleet/smoke-test")
+def api_run_smoke_test(payload: SmokeTestRequest):
+    try:
+        return run_smoke_load_test(
+            url=payload.url,
+            total_requests=payload.total_requests,
+            concurrency=payload.concurrency,
+            timeout_s=payload.timeout_s,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
