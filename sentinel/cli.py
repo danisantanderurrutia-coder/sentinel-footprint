@@ -44,6 +44,12 @@ from sentinel.modules.footprint.tracker import (
     remove_tracked_account,
 )
 from sentinel.modules.footprint.guides import get_guide
+from sentinel.modules.xagrotech.contracts import audit_xagrotech_ecosystem, DEFAULT_AGROTECH_ROOT, DEFAULT_5E_URL, DEFAULT_CORE_URL
+from sentinel.modules.xagrotech.ip_guard import (
+    install_pre_push_hook,
+    render_pre_push_hook,
+    run_ip_guard,
+)
 
 app = typer.Typer(
     name="sentinel",
@@ -52,9 +58,14 @@ app = typer.Typer(
 )
 privacy_app = typer.Typer(help="Herramientas de huella digital, borrado y privacidad personal.")
 metadata_app = typer.Typer(help="Auditoría y limpieza de metadatos (EXIF, PDF).")
+xagrotech_app = typer.Typer(
+    help="🌾 Auditoría de contratos físicos, UI e IP Guard para xAgroTech.",
+    invoke_without_command=True,
+)
 
 app.add_typer(privacy_app, name="privacy")
 app.add_typer(metadata_app, name="metadata")
+app.add_typer(xagrotech_app, name="xagrotech")
 
 console = Console()
 
@@ -431,6 +442,192 @@ def start_dashboard(
 
     uvicorn.run(fastapi_app, host=host, port=port, log_level="warning")
 
+
+
+def _execute_ip_guard_cli(
+    repo: str,
+    pre_push: bool,
+    remote: str,
+    remote_url: str,
+    refs_file: Optional[str],
+    install_hook: bool,
+    print_hook: bool,
+    report_md: Optional[str],
+    report_html: Optional[str],
+    report_json: Optional[str],
+) -> None:
+    """Shared handler for `sentinel ip-guard` and `sentinel xagrotech ip-guard`."""
+    if print_hook:
+        typer.echo(render_pre_push_hook())
+        return
+
+    if install_hook:
+        hook_path = install_pre_push_hook(repo)
+        console.print(Panel(
+            f"[bold green]✔ Hook `.git/hooks/pre-push` instalado en:[/bold green]\n[cyan]{hook_path}[/cyan]\n"
+            f"[dim]Ejecutará `sentinel ip-guard` en <1s antes de cada `git push origin`.[/dim]",
+            title="[green]Sentinel IP Guard · Hook Instalado[/green]",
+            border_style="green",
+        ))
+        return
+
+    refs_lines: list[str] = []
+    if refs_file and os.path.isfile(refs_file):
+        with open(refs_file, "r", encoding="utf-8", errors="ignore") as rf:
+            refs_lines = rf.read().splitlines()
+
+    report = run_ip_guard(
+        repo_path=repo,
+        hook_mode=pre_push,
+        remote_name=remote,
+        remote_url=remote_url,
+        refs_lines=refs_lines,
+    )
+    summary = _build_summary(report.repo_path, "xAgroTech IP & Repository Privacy Guard", report.findings)
+
+    if pre_push:
+        blockers = [f for f in report.findings if f.id in report.push_blocking_ids]
+        if blockers:
+            console.print(Panel(
+                f"[bold red]⛔ PUSH ABORTADO POR SENTINEL IP GUARD ({report.elapsed_ms} ms)[/bold red]\n"
+                + "\n".join(f" • [{f.severity.value}] {f.name} -> {f.target}\n   {f.details}" for f in blockers),
+                title="[red]Fuga de Propiedad Intelectual Detectada[/red]",
+                border_style="red",
+            ))
+            _handle_reports(summary, report_md, report_html, report_json)
+            raise typer.Exit(code=1)
+        non_blocking_warns = [f for f in report.findings if f.severity in (Severity.CRITICAL, Severity.HIGH)]
+        if non_blocking_warns:
+            console.print(
+                f"[yellow]⚠ Sentinel IP Guard ({report.elapsed_ms} ms): push a '{remote or 'origin'}' permitido, "
+                f"pero existen {len(non_blocking_warns)} aviso(s) fuera de origin (ejecuta `sentinel ip-guard` para ver detalle).[/yellow]"
+            )
+        else:
+            console.print(f"[green]✔ Sentinel IP Guard ({report.elapsed_ms} ms): repo limpio para push a '{remote or 'origin'}'.[/green]")
+        _handle_reports(summary, report_md, report_html, report_json)
+        return
+
+    console.print(Panel(
+        f"[bold cyan]🛡️ Sentinel IP Guard · Propiedad Intelectual & Privacidad de Repos[/bold cyan]\n"
+        f"Repositorio: [bold white]{report.repo_path}[/bold white] · Tiempo: [green]{report.elapsed_ms} ms[/green]\n"
+        f"Trackeados: {report.stats.get('tracked_files', 0)} · Staged: {report.stats.get('staged_files', 0)} · "
+        f"Bloqueantes push: [{'red' if report.should_abort_push else 'green'}]{len(report.push_blocking_ids)}[/]",
+        border_style="cyan",
+    ))
+    print_findings_table(f"Auditoría IP Guard: {report.repo_path}", report.findings)
+    print_educational_cards(report.findings)
+    _handle_reports(summary, report_md, report_html, report_json)
+
+    if summary.critical_count > 0 or summary.high_count > 0:
+        raise typer.Exit(code=1)
+
+
+@app.command("ip-guard")
+def ip_guard_command(
+    repo: str = typer.Option(DEFAULT_AGROTECH_ROOT, "--repo", help="Ruta al repositorio raíz de Agrotech."),
+    pre_push: bool = typer.Option(False, "--pre-push", "--hook", help="Modo gate rápido (<1s) para .git/hooks/pre-push."),
+    remote: str = typer.Option("", "--remote", help="Nombre del remote de git en pre-push (ej. origin)."),
+    remote_url: str = typer.Option("", "--remote-url", help="URL del remote de git en pre-push."),
+    refs_file: Optional[str] = typer.Option(None, "--refs-file", help="Archivo temporal con refs enviados a git pre-push."),
+    install_hook: bool = typer.Option(False, "--install-hook", help="Instala el hook .git/hooks/pre-push en el repositorio objetivo."),
+    print_hook: bool = typer.Option(False, "--print-hook", help="Imprime el script del hook pre-push en stdout."),
+    report_md: Optional[str] = typer.Option(None, "--report-md", help="Exportar informe a Markdown."),
+    report_html: Optional[str] = typer.Option(None, "--report-html", help="Exportar informe interactivo a HTML."),
+    report_json: Optional[str] = typer.Option(None, "--report-json", help="Exportar informe a JSON."),
+):
+    """🔒 Audita propiedad intelectual, carpetas privadas, docs internos, Obsidian y remotes en Agrotech."""
+    _execute_ip_guard_cli(
+        repo=repo,
+        pre_push=pre_push,
+        remote=remote,
+        remote_url=remote_url,
+        refs_file=refs_file,
+        install_hook=install_hook,
+        print_hook=print_hook,
+        report_md=report_md,
+        report_html=report_html,
+        report_json=report_json,
+    )
+
+
+def _run_xagrotech_contracts(
+    root: str,
+    url_5e: str,
+    url_core: str,
+    report_md: Optional[str],
+    report_html: Optional[str],
+    report_json: Optional[str],
+) -> None:
+    console.print(Panel(
+        f"[bold green]🌾 Jarvis Sentinel · Módulo xAgroTech[/bold green]\n"
+        f"Objetivo: [cyan]{url_5e}[/cyan] (5E) · [cyan]{url_core}[/cyan] (xGemeloDigital)\n"
+        f"Repositorio: [dim]{root}[/dim]",
+        border_style="green",
+    ))
+    findings = audit_xagrotech_ecosystem(agrotech_root=root, url_5e=url_5e, url_core=url_core)
+    summary = _build_summary(f"xAgroTech ({url_5e} / {url_core})", "xAgroTech Contract Audit", findings)
+    print_findings_table(f"Auditoría de Contratos xAgroTech ({url_5e} / {url_core})", findings)
+    print_educational_cards(findings)
+    _handle_reports(summary, report_md, report_html, report_json)
+    if summary.critical_count > 0 or summary.high_count > 0:
+        raise typer.Exit(code=1)
+
+
+@xagrotech_app.callback()
+def xagrotech_audit(
+    ctx: typer.Context,
+    root: str = typer.Option(DEFAULT_AGROTECH_ROOT, "--root", help="Ruta raíz del repositorio Agrotech."),
+    url_5e: str = typer.Option(DEFAULT_5E_URL, "--url-5e", help="URL de 5E Quinto Elemento (:7778)."),
+    url_core: str = typer.Option(DEFAULT_CORE_URL, "--url-core", help="URL de xGemeloDigital (:7777)."),
+    report_md: Optional[str] = typer.Option(None, "--report-md", help="Exportar informe a Markdown."),
+    report_html: Optional[str] = typer.Option(None, "--report-html", help="Exportar informe interactivo a HTML."),
+    report_json: Optional[str] = typer.Option(None, "--report-json", help="Exportar informe a JSON."),
+):
+    """🌾 Audita contratos físicos, UI, hindcasts y paridad científica de xAgroTech (:7777 / :7778)."""
+    if ctx.invoked_subcommand is not None:
+        return
+    _run_xagrotech_contracts(root, url_5e, url_core, report_md, report_html, report_json)
+
+
+@xagrotech_app.command("contracts")
+def xagrotech_contracts_cmd(
+    root: str = typer.Option(DEFAULT_AGROTECH_ROOT, "--root", help="Ruta raíz del repositorio Agrotech."),
+    url_5e: str = typer.Option(DEFAULT_5E_URL, "--url-5e", help="URL de 5E Quinto Elemento (:7778)."),
+    url_core: str = typer.Option(DEFAULT_CORE_URL, "--url-core", help="URL de xGemeloDigital (:7777)."),
+    report_md: Optional[str] = typer.Option(None, "--report-md", help="Exportar informe a Markdown."),
+    report_html: Optional[str] = typer.Option(None, "--report-html", help="Exportar informe interactivo a HTML."),
+    report_json: Optional[str] = typer.Option(None, "--report-json", help="Exportar informe a JSON."),
+):
+    """🌾 Audita contratos físicos, UI, hindcasts y paridad científica de xAgroTech."""
+    _run_xagrotech_contracts(root, url_5e, url_core, report_md, report_html, report_json)
+
+
+@xagrotech_app.command("ip-guard")
+def xagrotech_ip_guard_cmd(
+    repo: str = typer.Option(DEFAULT_AGROTECH_ROOT, "--repo", help="Ruta al repositorio raíz de Agrotech."),
+    pre_push: bool = typer.Option(False, "--pre-push", "--hook", help="Modo gate rápido (<1s) para .git/hooks/pre-push."),
+    remote: str = typer.Option("", "--remote", help="Nombre del remote de git en pre-push."),
+    remote_url: str = typer.Option("", "--remote-url", help="URL del remote de git en pre-push."),
+    refs_file: Optional[str] = typer.Option(None, "--refs-file", help="Archivo temporal con refs enviados a git pre-push."),
+    install_hook: bool = typer.Option(False, "--install-hook", help="Instala el hook .git/hooks/pre-push en el repositorio objetivo."),
+    print_hook: bool = typer.Option(False, "--print-hook", help="Imprime el script del hook pre-push en stdout."),
+    report_md: Optional[str] = typer.Option(None, "--report-md", help="Exportar informe a Markdown."),
+    report_html: Optional[str] = typer.Option(None, "--report-html", help="Exportar informe interactivo a HTML."),
+    report_json: Optional[str] = typer.Option(None, "--report-json", help="Exportar informe a JSON."),
+):
+    """🔒 Auditoría de Propiedad Intelectual y Privacidad de Repositorios (subcomando integrado)."""
+    _execute_ip_guard_cli(
+        repo=repo,
+        pre_push=pre_push,
+        remote=remote,
+        remote_url=remote_url,
+        refs_file=refs_file,
+        install_hook=install_hook,
+        print_hook=print_hook,
+        report_md=report_md,
+        report_html=report_html,
+        report_json=report_json,
+    )
 
 
 # ==========================================
